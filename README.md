@@ -20,23 +20,26 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   nothing dies). **Sessions** end after 30 min idle or a new login.
 - **Live**: follows the log while you play, updating every second.
 
-## Requirements
+## Install
 
-- Windows, Python 3.13 (`py -3.13`)
-- Pillow (for icons): `py -3.13 -m pip install -r requirements.txt`
+1. Download `EQ Log Parser.exe` from the latest release (Windows; nothing else to install)
+2. Double-click it
 
-## Run
+It opens the newest `eqlog_*.txt` in `D:\EverQuest Legends\Logs`. If your game is elsewhere it
+asks for the log once and remembers the folder. Logging must be on in game (`/log on`).
+Windows SmartScreen may warn on first run because the exe is unsigned: **More info → Run anyway**.
 
-Double-click `EQ Log Parser.bat`. It opens the newest `eqlog_*.txt` in
-`D:\EverQuest Legends\Logs` (change `LOG_DIR` at the top of `app.py` for another install),
-or use **Open log…**. Logging must be on in game (`/log on`).
+## Run from source
 
-Command line: `py -3.13 app.py <path to eqlog_Name_server.txt>`
+- Python 3.13: `py -3.13 -m pip install -r requirements.txt`
+- `EQ Log Parser.bat`, or `py -3.13 app.py <path to eqlog_Name_server.txt>`
+- Build the exe: `py -3.13 -m pip install pyinstaller`, then `build.bat` (output in `dist\`)
 
 ## Files
 
 - Settings: `%USERPROFILE%\.eq-log-parser.json` (overlay layout, tiles; add
   `"log_level": "DEBUG"` for more detail)
-- App log: `logs\app.log` (**Logs** button). The status bar turns red when errors occur.
+- App log (**Logs** button): `%LOCALAPPDATA%\EQ Log Parser\logs\app.log` for the exe,
+  `logs\app.log` from source. The status bar turns red when errors occur.
 
 Self-test: `py -3.13 eqlog.py` (prints `ok`).

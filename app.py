@@ -15,7 +15,7 @@ from eqlog import FIGHT_GAP, Parser, merge, player_from_path
 from icons import Icons
 from overlay import Overlay, load_cfg, save_cfg, short
 
-__version__ = '0.1.0'
+__version__ = '0.2.0'
 LOG_DIR = r'D:\EverQuest Legends\Logs'
 BREAK_COLS = ('Damage', 'DPS', '%', 'Hits', 'Max', 'Crit %', 'Avg', 'Proc %', 'Healing', 'Taken')
 BREAK_W = (85, 60, 45, 50, 65, 55, 60, 55, 75, 75)
@@ -228,6 +228,8 @@ class App:
 
         if path:
             self.load(path)
+        else:   # no log found: ask (first run on a non-default install)
+            root.after(300, self.open)
         if load_cfg().get('overlay_open'):
             self.toggle_overlay()
         self.tick()
@@ -287,7 +289,10 @@ class App:
 
     # ---- log reading ----
     def open(self):
-        path = filedialog.askopenfilename(initialdir=LOG_DIR if os.path.isdir(LOG_DIR) else None,
+        last = os.path.dirname(load_cfg().get('last_log', ''))
+        start = last if os.path.isdir(last) else LOG_DIR if os.path.isdir(LOG_DIR) else None
+        path = filedialog.askopenfilename(title='Open your EverQuest eqlog_*.txt (in the game\'s Logs folder)',
+                                          initialdir=start,
                                           filetypes=[('EQ logs', 'eqlog_*.txt'), ('All files', '*.*')])
         if path:
             self.load(path)
@@ -296,6 +301,9 @@ class App:
         if self.stop:
             self.stop.set()
         log.info('Opening log %s', path)
+        cfg = load_cfg()
+        cfg['last_log'] = os.path.abspath(path)
+        save_cfg(cfg)
         self.parser = Parser(player_from_path(path))
         self.icons = Icons(os.path.dirname(os.path.dirname(os.path.abspath(path))))  # <game>/Logs/eqlog_*.txt
         threading.Thread(target=self.icons.load_spells, daemon=True).start()
@@ -521,7 +529,10 @@ class App:
 
 
 def default_log():
-    logs = glob.glob(os.path.join(LOG_DIR, 'eqlog_*.txt'))
+    """Newest eqlog_*.txt in the folder of the last log opened, else in LOG_DIR."""
+    last = os.path.dirname(load_cfg().get('last_log', ''))
+    logs = glob.glob(os.path.join(last, 'eqlog_*.txt')) if last else []
+    logs = logs or glob.glob(os.path.join(LOG_DIR, 'eqlog_*.txt'))
     return max(logs, key=os.path.getmtime) if logs else None
 
 
@@ -532,6 +543,6 @@ if __name__ == '__main__':
     applog.hook_tk(root)
     path = sys.argv[1] if len(sys.argv) > 1 else default_log()
     if not path:
-        log.warning('No eqlog_*.txt found in %s; use Open log', LOG_DIR)
+        log.warning('No eqlog_*.txt found in %s or the last folder used; asking', LOG_DIR)
     App(root, path)
     root.mainloop()

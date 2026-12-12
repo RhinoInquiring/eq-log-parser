@@ -1,0 +1,5 @@
+@echo off
+rem Builds dist\EQ Log Parser.exe (needs: py -3.13 -m pip install -r requirements.txt pyinstaller)
+cd /d "%~dp0"
+py -3.13 eqlog.py || exit /b 1
+py -3.13 -m PyInstaller --noconfirm --onefile --windowed --name "EQ Log Parser" app.py

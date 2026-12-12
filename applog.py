@@ -5,7 +5,10 @@ import os
 import sys
 import threading
 
-LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs')
+# Frozen exe: __file__ is a temp unpack dir that is deleted on exit, and the exe's own folder may be
+# read-only, so logs go to %LOCALAPPDATA%. From source: logs/ beside the code.
+LOG_DIR = (os.path.join(os.environ.get('LOCALAPPDATA', os.path.expanduser('~')), 'EQ Log Parser', 'logs')
+           if getattr(sys, 'frozen', False) else os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs'))
 LOG_FILE = os.path.join(LOG_DIR, 'app.log')
 log = logging.getLogger('eqparser')
 
