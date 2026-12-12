@@ -44,6 +44,7 @@ RE_COIN = re.compile(r'^You receive (.+?) (?:from the corpse|as your split)\.$')
 RE_COINS = re.compile(r'(\d+) (platinum|gold|silver|copper)')
 COPPER = {'platinum': 1000, 'gold': 100, 'silver': 10, 'copper': 1}
 RE_LOOT = re.compile(r"^--You have looted (?:an? |\d+ )?(.+?) from (.+?)'s corpse\.--$")
+RE_WHO = re.compile(r'^\[\d+ ([A-Z]{3}(?:/[A-Z]{3})*)\] (\S+) ')   # /who: '[55 SHD/MNK/SHM] Name (Race) ...'
 RE_ZONE = re.compile(r'^You have entered (?!an area)(.+?)\.$')
 
 YOU = {'You', 'YOU', 'you', 'yourself', 'Yourself', 'YOUR', 'Your', 'your'}
@@ -133,6 +134,7 @@ class Parser:
         self.lines = 0
         self.live = False        # set by the reader once it reaches end of file
         self.last_t = 0
+        self.classes = []        # e.g. ['SHD', 'MNK', 'SHM'] from the player's latest /who line
         self._ts, self._t = None, 0
 
     # ponytail: "friendly" = you or any single-word name (players + pets); a single-word
@@ -171,6 +173,9 @@ class Parser:
             self.sessions.append(s)
         s.end = t
 
+        if msg[:1] == '[' and (m := RE_WHO.match(msg)) and m[2] == self.me:
+            self.classes = m[1].split('/')
+            return
         if ' damage' in msg:
             if ' hit ' in msg and (m := RE_SPELL.match(msg)):
                 return self._dmg(t, m[1], m[2], m[4], int(m[3]), m[5])
@@ -403,6 +408,8 @@ if __name__ == '__main__':
 [Fri Dec 11 16:00:58 2026] You receive 4 platinum, 9 gold, 6 silver and 6 copper from the corpse.
 [Fri Dec 11 16:00:58 2026] You have slain a drolvarg sentry!
 [Fri Dec 11 16:00:59 2026] --You have looted a Drolvarg Pelt from a drolvarg sentry's corpse.--
+[Fri Dec 11 16:00:59 2026] [55 SHD/MNK/SHM] Hero (Iksar)  ZONE: The Hole (hole)  
+[Fri Dec 11 16:00:59 2026] [50 WAR] Somebody (Ogre)  ZONE: The Hole (hole)  
 [Fri Dec 11 16:01:00 2026] You have gained a level! Welcome to level 50!
 [Fri Dec 11 16:01:30 2026] Galen hits a gnoll for 5 points of damage.
 """
@@ -434,6 +441,7 @@ if __name__ == '__main__':
     s = p.sessions[0]
     assert (s.zones, s.kills, s.xp, s.copper, s.levels, len(s.fights)) == (['The Hole'], 1, 0.208, 4966, [50], 2)
     assert s.loot[0][1:] == ('Drolvarg Pelt', 'a drolvarg sentry')
+    assert p.classes == ['SHD', 'MNK', 'SHM'], p.classes
     m = merge(s.fights)
     assert m.duration == 9 and p.fight_damage(m) == 1193 + 5 and p.top_hit(m)[0] == 482
 

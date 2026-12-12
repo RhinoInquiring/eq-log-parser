@@ -60,11 +60,13 @@ def save_cfg(cfg):
 
 class Overlay:
     """Borderless meter: drag to move, drag the bottom-right corner to resize, right-click for options."""
+    KEY = 'overlay'   # settings section in the config file
 
     def __init__(self, root, me, on_close):
         self.me, self.on_close, self.data = me, on_close, None
         self.icon = lambda ability: ''          # set by the app: ability name -> PhotoImage or ''
-        cfg = load_cfg().get('overlay', {})
+        cfg = load_cfg().get(self.KEY, {})
+        self.cfg = cfg
         self.alpha = cfg.get('alpha', 0.85)
         self.bars = cfg.get('bars', 'damage')           # 'damage' | 'healing' | 'off'
         self.style = cfg.get('style', 'cards')          # 'cards' | 'compact'
@@ -95,9 +97,11 @@ class Overlay:
 
     def save(self):
         cfg = load_cfg()
-        cfg['overlay'] = {'geometry': self.top.geometry(), 'alpha': self.alpha, 'bars': self.bars,
-                          'style': self.style, 'auto': self.auto, 'max_bars': self.max_bars, 'show': self.show}
+        cfg[self.KEY] = {'geometry': self.top.geometry(), 'alpha': self.alpha, **self._state()}
         save_cfg(cfg)
+
+    def _state(self):
+        return {'bars': self.bars, 'style': self.style, 'auto': self.auto, 'max_bars': self.max_bars, 'show': self.show}
 
     def update(self, data):
         """data = {'head': str, 'dur': seconds, 'rows': fight_table rows, 'info': {...}} or None.
@@ -340,3 +344,127 @@ class Overlay:
             c.create_text(c.bbox(lab)[2] + 6, y + LINE / 2, anchor='w', text=text, fill=FG, font=FONT)
             y += LINE
         return y + 2
+
+
+class EpicOverlay(Overlay):
+    """Epic 1.0 checklist for the zone you are in: what you have, what is left, who drops it."""
+    KEY = 'epic_overlay'
+    LIMIT = 25   # rows drawn in 'All zones' mode before "+N more"
+
+    def __init__(self, root, on_close):
+        super().__init__(root, '', on_close)
+        cfg = self.cfg
+        self.auto = True
+        self.all_zones = cfg.get('all_zones', False)
+        self.mine_only = cfg.get('mine_only', False)
+        self.hide_have = cfg.get('hide_have', False)
+        self.classes = cfg.get('classes')            # None = automatic (from /who); else list of class names
+
+    def _state(self):
+        return {'all_zones': self.all_zones, 'mine_only': self.mine_only, 'hide_have': self.hide_have,
+                'classes': self.classes}
+
+    def update(self, data):
+        """data = {'zone': str|None, 'classes': [class names] (automatic), 'have': {item keys}, 'export_age': secs|None}."""
+        super().update(data)
+
+    def _toggle_class(self, name, auto):
+        cur = set(self.classes if self.classes is not None else auto)
+        cur.symmetric_difference_update({name})
+        self._set(classes=sorted(cur))
+
+    def _menu(self, e):
+        import epic
+        m = tk.Menu(self.top, tearoff=0)
+
+        def radio(label, attr, options):
+            sub = tk.Menu(m, tearoff=0)
+            for value, text in options:
+                sub.add_command(label=text + ('  ✓' if getattr(self, attr) == value else ''),
+                                command=lambda value=value: self._set(**{attr: value}))
+            m.add_cascade(label=label, menu=sub)
+
+        radio('Zones', 'all_zones', [(False, 'Current zone'), (True, 'All zones')])
+        radio('Items', 'mine_only', [(False, 'All classes (yours first)'), (True, 'Only your classes')])
+        m.add_command(label=('✓  ' if self.hide_have else '     ') + 'Hide items you have',
+                      command=lambda: self._set(hide_have=not self.hide_have))
+        auto = (self.data or {}).get('classes', [])
+        mine = self.classes if self.classes is not None else auto
+        sub = tk.Menu(m, tearoff=0)
+        sub.add_command(label=('✓  ' if self.classes is None else '     ') + 'Automatic (from /who)'
+                        + (f': {", ".join(auto)}' if auto else ''), command=lambda: self._set(classes=None))
+        sub.add_separator()
+        for name in sorted(epic.ABBR):
+            sub.add_command(label=('✓  ' if name in mine else '     ') + name,
+                            command=lambda name=name: self._toggle_class(name, auto))
+        m.add_cascade(label='Your classes', menu=sub)
+        m.add_separator()
+        radio('Opacity', 'alpha', [(a, f'{a:.0%}') for a in (1.0, 0.85, 0.7, 0.55, 0.4)])
+        m.add_command(label='Click-through (undo in main window)', command=lambda: self.set_click_through(True))
+        m.add_command(label='Close epic tracker', command=self.close)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def redraw(self):
+        import epic
+        c = self.c
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 100:
+            return
+        c.delete('all')
+        c.create_rectangle(0, 0, w, HEAD, fill=HEAD_BG, outline='')
+        d = self.data or {}
+        zone = d.get('zone')
+        mine = self.classes if self.classes is not None else d.get('classes', [])
+        y = HEAD
+        if not zone and not self.all_zones:
+            c.create_text(PAD, HEAD / 2, anchor='w', text='EPIC — waiting for a zone', fill=DIM, font=BOLD)
+        else:
+            rows = epic.checklist(zone, mine, d.get('have', set()), self.all_zones)
+            if self.mine_only:
+                rows = [r for r in rows if r['mine']]
+            counted = [r for r in rows if r['mine']] or rows
+            got = sum(r['have'] for r in counted)
+            title = 'EPIC  ·  ' + ('All zones' if self.all_zones else zone)
+            c.create_text(PAD, HEAD / 2, anchor='w', text=clip(title, w - 90), fill=ACCENT, font=BOLD)
+            if counted:
+                c.create_text(w - PAD, HEAD / 2, anchor='e', font=BOLD, fill=HEAL if got == len(counted) else DIM,
+                              text=f'{got}/{len(counted)} {"yours" if counted[0]["mine"] else "items"}')
+            if self.hide_have:
+                rows = [r for r in rows if not r['have']]
+            y += 3
+            if not rows:
+                c.create_text(PAD + 2, y + 12, anchor='w', fill=DIM, font=FONT,
+                              text='Nothing left here.' if counted else 'No epic items in this zone.')
+                y += 26
+            shown = rows[:self.LIMIT] if self.all_zones else rows
+            for r in shown:
+                c.create_rectangle(PAD / 2 + 2, y, w - PAD / 2 - 2, y + 32, fill=CARD, outline='')
+                if r['have']:
+                    c.create_text(PAD + 6, y + 16, text='✓', fill=HEAL, font=BIG)
+                else:
+                    c.create_oval(PAD + 1, y + 11, PAD + 11, y + 21, outline=ACCENT if r['mine'] else DIM, width=2)
+                tags = '/'.join(epic.ABBR.get(cl, cl) for cl in r['classes'])
+                tag = c.create_text(w - PAD - 5, y + 10, anchor='e', text=tags, font=TINY,
+                                    fill=ACCENT if r['mine'] else DIM)
+                name_w = c.bbox(tag)[0] - (PAD + 22) - 6
+                color = DIM if r['have'] else FG if r['mine'] else '#b8bcc6'
+                c.create_text(PAD + 20, y + 10, anchor='w', text=clip(r['item'], name_w), fill=color,
+                              font=BOLD if r['mine'] and not r['have'] else FONT)
+                sub = f"{r['zone']}  ·  {r['how']}" if self.all_zones else r['how']
+                c.create_text(PAD + 20, y + 24, anchor='w', text=clip(sub, w - PAD - 30, 5), fill=DIM, font=SMALL)
+                y += 34
+            if len(rows) > len(shown):
+                c.create_text(PAD + 2, y + 8, anchor='w', fill=DIM, font=SMALL,
+                              text=f'+{len(rows) - len(shown)} more  (right-click → Only your classes / Hide items you have)')
+                y += 16
+        age = d.get('export_age')
+        note = ('No inventory export yet: type /outputfile inventory in game' if age is None else
+                f'Inventory export {age / 3600:.0f} h old · /outputfile inventory to refresh' if age > 3 * 3600 else
+                'Inventory export + loot since then')
+        c.create_text(PAD + 2, y + 9, anchor='w', text=clip(note, w - 2 * PAD, 5), fill=DIM, font=SMALL)
+        y += 18
+        if abs(h - (y + 4)) > 1:
+            self.top.geometry(f'{w}x{y + 4}')
+            return
+        for k in (4, 8, 12):
+            c.create_line(w - k, h - 1, w - 1, h - k, fill=DIM)

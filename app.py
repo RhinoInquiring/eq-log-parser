@@ -13,7 +13,8 @@ import applog
 from applog import log
 from eqlog import FIGHT_GAP, Parser, merge, player_from_path
 from icons import Icons
-from overlay import Overlay, load_cfg, save_cfg, short
+import epic
+from overlay import EpicOverlay, Overlay, load_cfg, save_cfg, short
 
 __version__ = '0.2.0'
 LOG_DIR = r'D:\EverQuest Legends\Logs'
@@ -175,6 +176,7 @@ class Chart:
 class App:
     def __init__(self, root, path):
         self.root, self.parser, self.stop, self.overlay, self.icons = root, None, None, None, None
+        self.epic, self.inventory = None, None
         self.lock = threading.Lock()
         self.view = ('live',)
         self.tiles_on = load_cfg().get('tiles', DEFAULT_TILES)
@@ -187,9 +189,12 @@ class App:
         ttk.Button(bar, text='Open log…', command=self.open).pack(side='left')
         self.overlay_btn = ttk.Button(bar, text='Show overlay', command=self.toggle_overlay)
         self.overlay_btn.pack(side='left', padx=(6, 0))
+        self.epic_btn = ttk.Button(bar, text='Show epic tracker', command=self.toggle_epic)
+        self.epic_btn.pack(side='left', padx=(6, 0))
         self.click_through = tk.BooleanVar(value=False)
         ttk.Checkbutton(bar, text='Overlay click-through', variable=self.click_through,
-                        command=lambda: self.overlay and self.overlay.set_click_through(self.click_through.get())
+                        command=lambda: [w.set_click_through(self.click_through.get())
+                                         for w in (self.overlay, self.epic) if w]
                         ).pack(side='left', padx=(6, 0))
         ttk.Button(bar, text='Logs', command=lambda: os.startfile(applog.LOG_DIR)).pack(side='left', padx=(6, 0))
         self.status = ttk.Label(bar, style='Status.TLabel')
@@ -232,6 +237,8 @@ class App:
             root.after(300, self.open)
         if load_cfg().get('overlay_open'):
             self.toggle_overlay()
+        if load_cfg().get('epic_open'):
+            self.toggle_epic()
         self.tick()
 
     # ---- tiles ----
@@ -282,10 +289,39 @@ class App:
         self._remember_overlay(False)
 
     @staticmethod
-    def _remember_overlay(is_open):
+    def _remember_overlay(is_open, key='overlay_open'):
         cfg = load_cfg()
-        cfg['overlay_open'] = is_open
+        cfg[key] = is_open
         save_cfg(cfg)
+
+    def toggle_epic(self):
+        if self.epic:
+            self.epic.close()
+        else:
+            self.epic = EpicOverlay(self.root, self._epic_closed)
+            self.epic_btn.config(text='Hide epic tracker')
+            self._remember_overlay(True, 'epic_open')
+
+    def _epic_closed(self):
+        self.epic = None
+        self.epic_btn.config(text='Show epic tracker')
+        self._remember_overlay(False, 'epic_open')
+
+    def epic_data(self):
+        """Current zone, classes from /who, and items held: inventory export + anything looted since it."""
+        p, inv = self.parser, self.inventory
+        inv.refresh()
+        since = inv.mtime or 0
+        have = set(inv.keys)
+        zone = None
+        for s in reversed(p.sessions):
+            have.update(epic.item_key(item) for t, item, _ in s.loot if t > since)
+            if zone is None and s.zones:
+                zone = s.zones[-1]
+            if s.end < since and zone:
+                break
+        return {'zone': zone, 'have': have, 'classes': [epic.CLASSES[a] for a in p.classes if a in epic.CLASSES],
+                'export_age': time.time() - inv.mtime if inv.mtime else None}
 
     # ---- log reading ----
     def open(self):
@@ -305,7 +341,10 @@ class App:
         cfg['last_log'] = os.path.abspath(path)
         save_cfg(cfg)
         self.parser = Parser(player_from_path(path))
-        self.icons = Icons(os.path.dirname(os.path.dirname(os.path.abspath(path))))  # <game>/Logs/eqlog_*.txt
+        game_dir = os.path.dirname(os.path.dirname(os.path.abspath(path)))   # <game>/Logs/eqlog_*.txt
+        self.icons = Icons(game_dir)
+        name_server = os.path.basename(path)[6:-4]                          # eqlog_<Name>_<server>.txt
+        self.inventory = epic.Inventory(game_dir, name_server)
         threading.Thread(target=self.icons.load_spells, daemon=True).start()
         self.path, self.n_fights, self.n_sess = path, 0, 0
         self.side.delete(*[i for i in self.side.get_children() if i not in ('live', 'cur')])
@@ -501,6 +540,7 @@ class App:
                 new_s = [(i, fmt_t(s.start, '%a %b %d  %H:%M'), fmt_dur(s.end - s.start), s.kills,
                           bool(s.fights) or i == last) for i, s in enumerate(p.sessions[first:], first)]
                 ov = self.overlay and self.overlay_data()
+                ep = self.epic and self.epic_data()
                 lines, is_live = p.lines, p.live
             for i, when, length, kills, keep in new_s:   # login blips with no fights stay hidden
                 iid = f's{i}'
@@ -518,6 +558,8 @@ class App:
             if self.overlay:
                 self.overlay.me, self.overlay.icon = p.me, self.icons.get
                 self.overlay.update(ov)
+            if self.epic:
+                self.epic.update(ep)
             if self.view[0] in ('live', 'cur') or not hasattr(self, '_shown'):
                 self.refresh()
                 self._shown = True
