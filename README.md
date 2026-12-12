@@ -2,6 +2,15 @@
 
 Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an in-game overlay.
 
+![Dashboard: current session with stat tiles, DPS per fight and per-skill breakdown](docs/dashboard.png)
+
+<p>
+  <img src="docs/overlay.png" width="360" alt="In-game overlay: damage bars, top hits, healing, defense, procs and XP">
+  <img src="docs/defense.png" width="460" alt="Defense tab: hit, miss, dodge, parry, block, riposte and absorb rates">
+</p>
+
+*Player names in the screenshots are made up.*
+
 ## Features
 
 - **Dashboard**: current fight or session, stat tiles (right-click to pick), DPS chart,
