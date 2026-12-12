@@ -1,0 +1,342 @@
+"""Always-on-top DPS meter overlay. Sits over EQ when the game runs windowed or borderless-windowed."""
+import ctypes
+import json
+import os
+import logging
+import tkinter as tk
+
+log = logging.getLogger('eqparser.overlay')
+
+CFG = os.path.join(os.path.expanduser('~'), '.eq-log-parser.json')
+BG, HEAD_BG, ROW_BG, CARD, FG, DIM, ACCENT = '#111317', '#1e2128', '#1a1c21', '#1c1f26', '#ffffff', '#8a909c', '#e0a84e'
+BAR_COLORS = ('#3f68a8', '#a8473a', '#3f8f52', '#8a5fa8', '#3f9494', '#a85f88', '#6f7f3a', '#a8703a')
+ME_COLOR, HEAL, HEAL_DIM, XP_COLOR, PROC, DEF = '#b07d24', '#4fbf6a', '#25502f', '#7fb2ff', '#c77dff', '#5fd0c8'
+DEF_CELLS = (('parry', 'PARRY'), ('block', 'BLOCK'), ('riposte', 'RIPOSTE'), ('dodge', 'DODGE'))
+F = 'Segoe UI'
+FONT, BOLD, SMALL, TINY, BIG = (F, 9), (F, 9, 'bold'), (F, 8), (F, 7, 'bold'), (F, 13, 'bold')
+HEAD, ROW, LINE, GRIP, PAD = 22, 20, 18, 12, 6
+
+# info sections under the bars: key -> menu label (drawn in this order)
+LINES = {
+    'top_mob': 'Top hit on current mob',
+    'top_fight': 'Top hit this fight',
+    'top_session': 'Top hit this session',
+    'heal': 'Healing done',
+    'defense': 'Your parry / block / riposte / dodge',
+    'procs': 'Your proc rates (fight)',
+    'xp': 'Experience',
+}
+TOP_KEYS = {'top_mob': 'MOB', 'top_fight': 'FIGHT', 'top_session': 'SESSION'}
+DEFAULT_SHOW = dict.fromkeys(LINES, True)
+
+
+def short(n):
+    return f'{n / 1e6:.2f}M' if n >= 1e6 else f'{n / 1e3:.1f}k' if n >= 1e4 else f'{n:,.0f}'
+
+
+def clip(text, px, char_px=6):
+    n = max(3, int(px // char_px))
+    return text if len(text) <= n else text[:n - 1] + '…'
+
+
+def load_cfg():
+    try:
+        with open(CFG, encoding='utf-8-sig') as fh:   # -sig: tolerate a BOM from hand edits
+            return json.load(fh)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        log.exception('Settings file %s is unreadable; using defaults', CFG)
+        return {}
+
+
+def save_cfg(cfg):
+    try:
+        with open(CFG, 'w', encoding='utf-8') as fh:
+            json.dump(cfg, fh, indent=1)
+    except OSError:
+        log.exception('Cannot save settings to %s', CFG)
+
+
+class Overlay:
+    """Borderless meter: drag to move, drag the bottom-right corner to resize, right-click for options."""
+
+    def __init__(self, root, me, on_close):
+        self.me, self.on_close, self.data = me, on_close, None
+        self.icon = lambda ability: ''          # set by the app: ability name -> PhotoImage or ''
+        cfg = load_cfg().get('overlay', {})
+        self.alpha = cfg.get('alpha', 0.85)
+        self.bars = cfg.get('bars', 'damage')           # 'damage' | 'healing' | 'off'
+        self.style = cfg.get('style', 'cards')          # 'cards' | 'compact'
+        self.auto = cfg.get('auto', True)               # fit height to content
+        self.max_bars = cfg.get('max_bars', 5)
+        self.show = {**DEFAULT_SHOW, **cfg.get('show', {})}
+        self.top = t = tk.Toplevel(root)
+        t.overrideredirect(True)
+        t.attributes('-topmost', True)
+        t.attributes('-alpha', self.alpha)
+        geo = cfg.get('geometry', '340x300+80+80')
+        if int(geo.split('x')[0]) < 220:   # repair a too-narrow saved size
+            geo = '340' + geo[geo.index('x'):]
+        t.geometry(geo)
+        self.c = tk.Canvas(t, bg=BG, highlightthickness=0)
+        self.c.pack(fill='both', expand=True)
+        self.c.bind('<ButtonPress-1>', self._press)
+        self.c.bind('<B1-Motion>', self._drag)
+        self.c.bind('<ButtonRelease-1>', lambda e: self.save())
+        self.c.bind('<Configure>', lambda e: self.redraw())
+        self.c.bind('<Button-3>', self._menu)
+        self.click_through = False
+
+    def close(self):
+        self.save()
+        self.top.destroy()
+        self.on_close()
+
+    def save(self):
+        cfg = load_cfg()
+        cfg['overlay'] = {'geometry': self.top.geometry(), 'alpha': self.alpha, 'bars': self.bars,
+                          'style': self.style, 'auto': self.auto, 'max_bars': self.max_bars, 'show': self.show}
+        save_cfg(cfg)
+
+    def update(self, data):
+        """data = {'head': str, 'dur': seconds, 'rows': fight_table rows, 'info': {...}} or None.
+        info: top_mob/top_fight/top_session -> (amount, source, ability) | None;
+              heal -> (yours, group, hps); defense -> Parser.avoidance() at you; procs -> [(ability, pct)]; xp -> (fight, session, per_hour|None)."""
+        self.data = data
+        self.top.attributes('-topmost', True)   # the game can push us down; reassert
+        self.redraw()
+
+    def set_click_through(self, on):
+        """Let mouse clicks pass through to the game. Undo from the main window."""
+        self.click_through = on
+        try:
+            self.top.update_idletasks()
+            hwnd = int(self.top.wm_frame(), 16)
+            u32 = ctypes.windll.user32
+            GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TRANSPARENT = -20, 0x80000, 0x20
+            style = u32.GetWindowLongW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED
+            u32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_TRANSPARENT if on else style & ~WS_EX_TRANSPARENT)
+            log.info('Overlay click-through %s', 'on' if on else 'off')
+        except Exception:
+            log.exception('Could not change overlay click-through')
+
+    def _set(self, **kw):
+        for k, v in kw.items():
+            setattr(self, k, v)
+        self.top.attributes('-alpha', self.alpha)
+        self.save()
+        self.redraw()
+
+    def _toggle(self, key):
+        self.show[key] = not self.show[key]
+        self.save()
+        self.redraw()
+
+    def _press(self, e):
+        t = self.top
+        self._start = (e.x_root, e.y_root, t.winfo_x(), t.winfo_y(), t.winfo_width(), t.winfo_height())
+        self._resize = e.x >= t.winfo_width() - GRIP * 1.5 and e.y >= t.winfo_height() - GRIP * 1.5
+
+    def _drag(self, e):
+        x0, y0, x, y, w, h = self._start
+        dx, dy = e.x_root - x0, e.y_root - y0
+        if self._resize:
+            self.top.geometry(f'{max(220, w + dx)}x{h if self.auto else max(HEAD + LINE, h + dy)}')
+        else:
+            self.top.geometry(f'+{x + dx}+{y + dy}')
+
+    def _menu(self, e):
+        m = tk.Menu(self.top, tearoff=0)
+
+        def radio(label, attr, options):
+            sub = tk.Menu(m, tearoff=0)
+            for value, text in options:
+                sub.add_command(label=text + ('  ✓' if getattr(self, attr) == value else ''),
+                                command=lambda value=value: self._set(**{attr: value}))
+            m.add_cascade(label=label, menu=sub)
+
+        radio('Style', 'style', [('cards', 'Cards'), ('compact', 'Compact text')])
+        radio('Bars', 'bars', [('damage', 'Damage'), ('healing', 'Healing'), ('off', 'Off')])
+        radio('Bars shown', 'max_bars', [(3, '3'), (5, '5'), (8, '8'), (99, 'All')])
+        radio('Height', 'auto', [(True, 'Fit to content'), (False, 'Manual (drag corner)')])
+        m.add_separator()
+        for key, label in LINES.items():
+            m.add_command(label=('✓  ' if self.show[key] else '     ') + label,
+                          command=lambda key=key: self._toggle(key))
+        m.add_separator()
+        radio('Opacity', 'alpha', [(a, f'{a:.0%}') for a in (1.0, 0.85, 0.7, 0.55, 0.4)])
+        m.add_command(label='Click-through (undo in main window)', command=lambda: self.set_click_through(True))
+        m.add_command(label='Close overlay', command=self.close)
+        m.tk_popup(e.x_root, e.y_root)
+
+    # ---- drawing ----
+    def redraw(self):
+        c = self.c
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 100:   # not laid out yet (reports 1 px); resizing now would shrink the window to a sliver
+            return
+        c.delete('all')
+        c.create_rectangle(0, 0, w, HEAD, fill=HEAD_BG, outline='')
+        d = self.data
+        if not d:
+            c.create_text(PAD, HEAD / 2, anchor='w', text='DPS — waiting for a fight', fill=DIM, font=BOLD)
+            y = HEAD
+        else:
+            heal_mode = self.bars == 'healing'
+            rows = [r for r in d['rows'] if (r[4] if heal_mode else r[1]) > 0]
+            if heal_mode:
+                rows.sort(key=lambda r: -r[4])
+            total = sum(r[4] if heal_mode else r[1] for r in rows) / max(1, d['dur'])
+            c.create_text(PAD, HEAD / 2, anchor='w', text=d['head'], fill=ACCENT, font=BOLD)
+            r = c.create_text(w - PAD, HEAD / 2, anchor='e', fill=DIM, font=BOLD,
+                              text=f'{short(total)} {"hps" if heal_mode else "dps"}')
+            c.tag_lower(c.create_rectangle(c.bbox(r)[0] - 8, 0, w, HEAD, fill=HEAD_BG, outline=''), r)
+            info = d['info']
+            room = None if self.auto else h - HEAD - self._info_height(info, w)
+            y = self._bars(rows, heal_mode, d['dur'], w, room) if self.bars != 'off' else HEAD
+            y = (self._cards if self.style == 'cards' else self._compact)(info, y, w)
+        if self.auto and abs(h - (y + 4)) > 1:
+            self.top.geometry(f'{w}x{y + 4}')   # triggers <Configure> -> redraw at the new size
+            return
+        for k in (4, 8, 12):   # resize grip
+            c.create_line(w - k, h - 1, w - 1, h - k, fill=DIM)
+
+    def _bars(self, rows, heal_mode, dur, w, room):
+        c, y = self.c, HEAD + 1
+        best = (rows[0][4] if heal_mode else rows[0][1]) if rows else 1
+        for i, (name, dmg, dps, pct, heal, _) in enumerate(rows[:self.max_bars]):
+            if room is not None and y + ROW > HEAD + room:
+                break
+            val = heal if heal_mode else dmg
+            color = HEAL_DIM if heal_mode else ME_COLOR if name == self.me else BAR_COLORS[i % len(BAR_COLORS)]
+            c.create_rectangle(0, y, w, y + ROW, fill=ROW_BG, outline='')
+            c.create_rectangle(0, y, max(2, w * val / best), y + ROW, fill=color, outline='')
+            c.create_text(5, y + ROW / 2, anchor='w', text=f'{i + 1}. {name}', fill=FG, font=FONT)
+            rate = heal / max(1, dur) if heal_mode else dps
+            right = f'{short(val)}  ({short(rate)})' if heal_mode else f'{short(val)}  ({short(rate)}, {pct:.0f}%)'
+            c.create_text(w - 5, y + ROW / 2, anchor='e', fill=FG, font=FONT, text=right)
+            y += ROW + 1
+        return y
+
+    def _info_height(self, info, w):
+        """Height the info section needs; draws off-screen and measures (keeps one layout path)."""
+        y0 = 10000
+        y1 = (self._cards if self.style == 'cards' else self._compact)(info, y0, w)
+        for item in self.c.find_overlapping(-1, y0 - 1, w + 1, y1 + 1):
+            self.c.delete(item)
+        return y1 - y0
+
+    def _label(self, y, text):
+        self.c.create_text(PAD + 2, y + 8, anchor='w', text=text, fill=DIM, font=TINY)
+        return y + 15
+
+    def _cards(self, info, y, w):
+        c, show = self.c, self.show
+        y += 4
+        keys = [k for k in TOP_KEYS if show[k]]
+        if keys and any(info[k] for k in keys):
+            y = self._label(y, 'TOP HIT')
+            cw = (w - PAD) / len(keys)
+            for j, k in enumerate(keys):
+                x = PAD / 2 + j * cw
+                c.create_rectangle(x + 2, y, x + cw - 2, y + 50, fill=CARD, outline='')
+                c.create_text(x + 9, y + 9, anchor='w', text=TOP_KEYS[k], fill=DIM, font=TINY)
+                hit = info[k]
+                if not hit:
+                    c.create_text(x + 9, y + 27, anchor='w', text='—', fill=DIM, font=BIG)
+                    continue
+                amt, src, ab = hit
+                tx, img = x + 9, self.icon(ab)
+                if img:
+                    c.create_image(tx, y + 27, anchor='w', image=img)
+                    tx += 22
+                c.create_text(tx, y + 27, anchor='w', text=f'{amt:,}', fill=ACCENT, font=BIG)
+                who = ab if src == self.me else f'{src} · {ab}'
+                c.create_text(x + 9, y + 42, anchor='w', text=clip(who, cw - 14, 5), fill=DIM, font=SMALL)
+            y += 56
+
+        if show['heal'] and info['heal'][1]:
+            mine, group, hps = info['heal']
+            y = self._label(y, 'HEALING')
+            c.create_rectangle(PAD / 2 + 2, y, w - PAD / 2 - 2, y + 36, fill=CARD, outline='')
+            c.create_text(PAD + 5, y + 12, anchor='w', fill=FG, font=FONT,
+                          text=f'you {short(mine)}   ·   group {short(group)}')
+            c.create_text(w - PAD - 5, y + 12, anchor='e', text=f'{short(hps)} hps', fill=HEAL, font=BOLD)
+            x0, x1 = PAD + 5, w - PAD - 5
+            c.create_rectangle(x0, y + 25, x1, y + 30, fill=HEAL_DIM, outline='')
+            c.create_rectangle(x0, y + 25, x0 + (x1 - x0) * mine / group, y + 30, fill=HEAL, outline='')
+            y += 42
+
+        dfn = info.get('defense')
+        if show['defense'] and dfn and dfn['swings']:
+            y = self._label(y, f'DEFENSE  ·  {dfn["swings"]:,} SWINGS AT YOU')
+            cw = (w - PAD) / len(DEF_CELLS)
+            for j, (k, lab) in enumerate(DEF_CELLS):
+                x = PAD / 2 + j * cw
+                c.create_rectangle(x + 2, y, x + cw - 2, y + 44, fill=CARD, outline='')
+                c.create_text(x + 9, y + 9, anchor='w', text=lab, fill=DIM, font=TINY)
+                c.create_text(x + 9, y + 25, anchor='w', text=f'{100 * dfn[k] / dfn["swings"]:.0f}%', fill=DEF, font=BIG)
+                c.create_text(x + 9, y + 38, anchor='w', text=f'{dfn[k]:,}', fill=DIM, font=SMALL)
+            y += 50
+
+        if show['procs'] and info['procs']:
+            y = self._label(y, 'PROCS  ·  FIGHT')
+            best = max(p for _, p in info['procs']) or 1
+            for ab, pct in info['procs']:
+                c.create_rectangle(PAD / 2 + 2, y, w - PAD / 2 - 2, y + 20, fill=CARD, outline='')
+                tx, img = PAD + 4, self.icon(ab)
+                if img:
+                    c.create_image(tx, y + 10, anchor='w', image=img)
+                    tx += 22
+                bx0, bx1 = w * 0.58, w - PAD - 48
+                c.create_text(tx, y + 10, anchor='w', text=clip(ab, bx0 - tx - 6), fill=FG, font=FONT)
+                c.create_rectangle(bx0, y + 7, bx1, y + 13, fill=ROW_BG, outline='')
+                c.create_rectangle(bx0, y + 7, bx0 + (bx1 - bx0) * pct / best, y + 13, fill=PROC, outline='')
+                c.create_text(w - PAD - 5, y + 10, anchor='e', text=f'{pct:.1f}%', fill=PROC, font=BOLD)
+                y += 22
+            y += 4
+
+        if show['xp']:
+            fight, session, rate = info['xp']
+            y = self._label(y, 'EXPERIENCE')
+            cells = [('FIGHT', f'+{fight:.2f}%'), ('SESSION', f'{session:.1f}%'),
+                     ('PER HOUR', f'{rate:.1f}%' if rate is not None else '—')]
+            cw = (w - PAD) / 3
+            for j, (lab, val) in enumerate(cells):
+                x = PAD / 2 + j * cw
+                c.create_rectangle(x + 2, y, x + cw - 2, y + 38, fill=CARD, outline='')
+                c.create_text(x + 9, y + 9, anchor='w', text=lab, fill=DIM, font=TINY)
+                c.create_text(x + 9, y + 25, anchor='w', text=val, fill=XP_COLOR, font=BIG)
+            y += 44
+        return y
+
+    def _compact(self, info, y, w):
+        c, show = self.c, self.show
+        lines = []
+        for k, lab in (('top_mob', 'Top hit (mob)'), ('top_fight', 'Top hit (fight)'),
+                       ('top_session', 'Top hit (session)')):
+            if show[k] and info[k]:
+                amt, src, ab = info[k]
+                lines.append((lab, f'{amt:,}  {src} · {ab}'))
+        mine, group, hps = info['heal']
+        if show['heal'] and group:
+            lines.append(('Healing', f'you {short(mine)}  ·  group {short(group)}  ·  {hps:,.0f} hps'))
+        dfn = info.get('defense')
+        if show['defense'] and dfn and dfn['swings']:
+            lines.append(('Defense', '  ·  '.join(f'{lab.lower()} {100 * dfn[k] / dfn["swings"]:.0f}%'
+                                                  for k, lab in DEF_CELLS) + f'  ({dfn["swings"]:,} swings)'))
+        if show['procs'] and info['procs']:
+            lines.append(('Procs', '  ·  '.join(f'{a} {p:.1f}%' for a, p in info['procs'])))
+        if show['xp']:
+            fight, session, rate = info['xp']
+            lines.append(('XP', f'+{fight:.2f}% fight  ·  {session:.1f}% session'
+                          + (f'  ·  {rate:.1f}%/hr' if rate is not None else '')))
+        if lines:
+            c.create_rectangle(0, y + 2, w, y + 4 + len(lines) * LINE, fill=HEAD_BG, outline='')
+        y += 3
+        for label, text in lines:
+            lab = c.create_text(PAD, y + LINE / 2, anchor='w', text=label, fill=DIM, font=BOLD)
+            c.create_text(c.bbox(lab)[2] + 6, y + LINE / 2, anchor='w', text=text, fill=FG, font=FONT)
+            y += LINE
+        return y + 2
