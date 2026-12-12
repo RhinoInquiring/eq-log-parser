@@ -559,6 +559,7 @@ class App:
                 self.overlay.me, self.overlay.icon = p.me, self.icons.get
                 self.overlay.update(ov)
             if self.epic:
+                self.epic.class_icon, self.epic.item_icon = self.icons.class_icon, self.icons.item_icon
                 self.epic.update(ep)
             if self.view[0] in ('live', 'cur') or not hasattr(self, '_shown'):
                 self.refresh()

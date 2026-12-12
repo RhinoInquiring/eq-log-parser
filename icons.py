@@ -79,3 +79,55 @@ class Icons:
                 img = ''
             self._imgs[key] = img
         return img
+
+    def item_icon(self, icon_id, size=24):
+        """PhotoImage of item icon number `icon_id` (500 = first tile of dragitem1.dds), or ''.
+        The sheets hold 6x6 tiles in column order (tile 1 is below tile 0)."""
+        key = ('icon', icon_id, size)
+        img = self._imgs.get(key)
+        if img is None:
+            sheet, pos = divmod(icon_id - 500, PER_SHEET)
+            name = f'dragitem{sheet + 1}.dds'
+            c, r = divmod(pos, ROW)
+            try:
+                if name not in self._sheets:
+                    self._sheets[name] = Image.open(os.path.join(self.ui, name)).convert('RGBA')
+                crop = self._sheets[name].crop((c * ICON, r * ICON, c * ICON + ICON, r * ICON + ICON))
+                img = ImageTk.PhotoImage(crop.resize((size, size), Image.LANCZOS))
+            except (OSError, ValueError):
+                log.warning('Item icon %s from %s unavailable', icon_id, name, exc_info=True)
+                img = ''
+            self._imgs[key] = img
+        return img
+
+    def class_icon(self, name, size=24):
+        """PhotoImage of a class's icon ('Shadow Knight', 'Bard'...), or ''. Main (Tk) thread only.
+        Rects come from the '<Class>Icon' entries of EQUI_Animations.xml (Class.tga / MaleRace.tga)."""
+        key = ('class', name, size)
+        img = self._imgs.get(key)
+        if img is not None:
+            return img
+        if not hasattr(self, '_class_rects'):
+            self._class_rects = {}
+            try:
+                with open(os.path.join(self.ui, 'EQUI_Animations.xml'), encoding='latin-1') as fh:
+                    xml = fh.read()
+                for m in re.finditer(r'<Ui2DAnimation item="([A-Za-z ]+)Icon">(.*?)</Ui2DAnimation>', xml, re.S):
+                    tex = re.search(r'<Texture>([^<]+)</Texture>', m[2])
+                    box = re.search(r'<X>(\d+)</X>\s*<Y>(\d+)</Y>.*?<CX>(\d+)</CX>\s*<CY>(\d+)</CY>', m[2], re.S)
+                    if tex and box:
+                        self._class_rects[m[1]] = (tex[1], *map(int, box.groups()))
+            except OSError:
+                log.warning('No class icon data in %s', self.ui, exc_info=True)
+        img = ''
+        if name in self._class_rects:
+            tex, x, y, w, h = self._class_rects[name]
+            try:
+                if tex not in self._sheets:
+                    self._sheets[tex] = Image.open(os.path.join(self.ui, tex)).convert('RGBA')
+                crop = self._sheets[tex].crop((x, y, x + w, y + h)).resize((size, size), Image.LANCZOS)
+                img = ImageTk.PhotoImage(crop)
+            except (OSError, ValueError):
+                log.warning('Class icon %s unavailable', name, exc_info=True)
+        self._imgs[key] = img
+        return img

@@ -11,6 +11,7 @@ CFG = os.path.join(os.path.expanduser('~'), '.eq-log-parser.json')
 BG, HEAD_BG, ROW_BG, CARD, FG, DIM, ACCENT = '#111317', '#1e2128', '#1a1c21', '#1c1f26', '#ffffff', '#8a909c', '#e0a84e'
 BAR_COLORS = ('#3f68a8', '#a8473a', '#3f8f52', '#8a5fa8', '#3f9494', '#a85f88', '#6f7f3a', '#a8703a')
 ME_COLOR, HEAL, HEAL_DIM, XP_COLOR, PROC, DEF = '#b07d24', '#4fbf6a', '#25502f', '#7fb2ff', '#c77dff', '#5fd0c8'
+LINE_DIM = '#2c3038'
 DEF_CELLS = (('parry', 'PARRY'), ('block', 'BLOCK'), ('riposte', 'RIPOSTE'), ('dodge', 'DODGE'))
 F = 'Segoe UI'
 FONT, BOLD, SMALL, TINY, BIG = (F, 9), (F, 9, 'bold'), (F, 8), (F, 7, 'bold'), (F, 13, 'bold')
@@ -359,6 +360,8 @@ class EpicOverlay(Overlay):
         self.mine_only = cfg.get('mine_only', False)
         self.hide_have = cfg.get('hide_have', False)
         self.classes = cfg.get('classes')            # None = automatic (from /who); else list of class names
+        self.class_icon = lambda name: ''            # set by the app: class name -> PhotoImage or ''
+        self.item_icon = lambda icon_id: ''          # set by the app: icon number -> PhotoImage or ''
 
     def _state(self):
         return {'all_zones': self.all_zones, 'mine_only': self.mine_only, 'hide_have': self.hide_have,
@@ -443,15 +446,29 @@ class EpicOverlay(Overlay):
                     c.create_text(PAD + 6, y + 16, text='✓', fill=HEAL, font=BIG)
                 else:
                     c.create_oval(PAD + 1, y + 11, PAD + 11, y + 21, outline=ACCENT if r['mine'] else DIM, width=2)
-                tags = '/'.join(epic.ABBR.get(cl, cl) for cl in r['classes'])
-                tag = c.create_text(w - PAD - 5, y + 10, anchor='e', text=tags, font=TINY,
-                                    fill=ACCENT if r['mine'] else DIM)
-                name_w = c.bbox(tag)[0] - (PAD + 22) - 6
+                img = epic.ICON.get(r['item']) and self.item_icon(epic.ICON[r['item']])
+                if img:
+                    c.create_image(PAD + 31, y + 16, image=img)
+                else:
+                    c.create_rectangle(PAD + 19, y + 4, PAD + 43, y + 28, outline=LINE_DIM, fill=ROW_BG)
+                tx = PAD + 50
+                x = w - PAD - 4   # class icons, right to left; text tag if the game art is missing
+                for cl in reversed(r['classes']):
+                    img = self.class_icon(cl)
+                    if img:
+                        if r['mine']:
+                            c.create_rectangle(x - 27, y + 3, x - 1, y + 29, outline=ACCENT, width=1)
+                        c.create_image(x - 14, y + 16, image=img)
+                        x -= 28
+                    else:
+                        x = c.bbox(c.create_text(x, y + 16, anchor='e', text=epic.ABBR.get(cl, cl), font=TINY,
+                                                 fill=ACCENT if r['mine'] else DIM))[0] - 4
+                name_w = x - tx - 6
                 color = DIM if r['have'] else FG if r['mine'] else '#b8bcc6'
-                c.create_text(PAD + 20, y + 10, anchor='w', text=clip(r['item'], name_w), fill=color,
+                c.create_text(tx, y + 10, anchor='w', text=clip(r['item'], name_w), fill=color,
                               font=BOLD if r['mine'] and not r['have'] else FONT)
                 sub = f"{r['zone']}  ·  {r['how']}" if self.all_zones else r['how']
-                c.create_text(PAD + 20, y + 24, anchor='w', text=clip(sub, w - PAD - 30, 5), fill=DIM, font=SMALL)
+                c.create_text(tx, y + 24, anchor='w', text=clip(sub, name_w, 5), fill=DIM, font=SMALL)
                 y += 34
             if len(rows) > len(shown):
                 c.create_text(PAD + 2, y + 8, anchor='w', fill=DIM, font=SMALL,
