@@ -362,14 +362,41 @@ class EpicOverlay(Overlay):
         self.classes = cfg.get('classes')            # None = automatic (from /who); else list of class names
         self.class_icon = lambda name: ''            # set by the app: class name -> PhotoImage or ''
         self.item_icon = lambda icon_id: ''          # set by the app: icon number -> PhotoImage or ''
+        self.marks = cfg.get('marks', {})            # character -> {item key: True/False}, set by clicking a row
+        self._rows = []                              # (y0, y1, item key, has it) of rows drawn, for clicks
+        self.c.bind('<ButtonRelease-1>', self._release)
 
     def _state(self):
         return {'all_zones': self.all_zones, 'mine_only': self.mine_only, 'hide_have': self.hide_have,
-                'classes': self.classes}
+                'classes': self.classes, 'marks': self.marks}
 
     def update(self, data):
         """data = {'zone': str|None, 'classes': [class names] (automatic), 'have': {item keys}, 'export_age': secs|None}."""
         super().update(data)
+
+    def _release(self, e):
+        """A click (not a drag) on a row flips 'have' for that item; flipping back to what the
+        inventory export says removes the mark."""
+        x0, y0 = self._start[:2]
+        if self._resize or abs(e.x_root - x0) > 3 or abs(e.y_root - y0) > 3:
+            return self.save()
+        for top, bottom, key, has in self._rows:
+            if top <= e.y < bottom:
+                char = (self.data or {}).get('char', '')
+                mine = self.marks.setdefault(char, {})
+                auto = key in (self.data or {}).get('have', set())
+                if (not has) == auto:
+                    mine.pop(key, None)
+                else:
+                    mine[key] = not has
+                self.save()
+                self.redraw()
+                return
+
+    def _clear_marks(self):
+        self.marks.pop((self.data or {}).get('char', ''), None)
+        self.save()
+        self.redraw()
 
     def _toggle_class(self, name, auto):
         cur = set(self.classes if self.classes is not None else auto)
@@ -401,6 +428,9 @@ class EpicOverlay(Overlay):
             sub.add_command(label=('✓  ' if name in mine else '     ') + name,
                             command=lambda name=name: self._toggle_class(name, auto))
         m.add_cascade(label='Your classes', menu=sub)
+        n = len(self.marks.get((self.data or {}).get('char', ''), {}))
+        m.add_command(label=f'Clear items marked by clicking ({n})', command=self._clear_marks,
+                      state='normal' if n else 'disabled')
         m.add_separator()
         radio('Opacity', 'alpha', [(a, f'{a:.0%}') for a in (1.0, 0.85, 0.7, 0.55, 0.4)])
         m.add_command(label='Click-through (undo in main window)', command=lambda: self.set_click_through(True))
@@ -419,10 +449,13 @@ class EpicOverlay(Overlay):
         zone = d.get('zone')
         mine = self.classes if self.classes is not None else d.get('classes', [])
         y = HEAD
+        self._rows = []
         if not zone and not self.all_zones:
             c.create_text(PAD, HEAD / 2, anchor='w', text='EPIC — waiting for a zone', fill=DIM, font=BOLD)
         else:
-            rows = epic.checklist(zone, mine, d.get('have', set()), self.all_zones)
+            marks = self.marks.get(d.get('char', ''), {})
+            have = (set(d.get('have', set())) | {k for k, v in marks.items() if v}) - {k for k, v in marks.items() if not v}
+            rows = epic.checklist(zone, mine, have, self.all_zones)
             if self.mine_only:
                 rows = [r for r in rows if r['mine']]
             counted = [r for r in rows if r['mine']] or rows
@@ -442,8 +475,9 @@ class EpicOverlay(Overlay):
             shown = rows[:self.LIMIT] if self.all_zones else rows
             for r in shown:
                 c.create_rectangle(PAD / 2 + 2, y, w - PAD / 2 - 2, y + 32, fill=CARD, outline='')
-                if r['have']:
-                    c.create_text(PAD + 6, y + 16, text='✓', fill=HEAL, font=BIG)
+                self._rows.append((y, y + 34, r['key'], r['have']))
+                if r['have']:   # blue = marked by clicking, green = from the inventory export / loot
+                    c.create_text(PAD + 6, y + 16, text='✓', font=BIG, fill=XP_COLOR if r['key'] in marks else HEAL)
                 else:
                     c.create_oval(PAD + 1, y + 11, PAD + 11, y + 21, outline=ACCENT if r['mine'] else DIM, width=2)
                 img = epic.ICON.get(r['item']) and self.item_icon(epic.ICON[r['item']])
@@ -477,7 +511,7 @@ class EpicOverlay(Overlay):
         age = d.get('export_age')
         note = ('No inventory export yet: type /outputfile inventory in game' if age is None else
                 f'Inventory export {age / 3600:.0f} h old · /outputfile inventory to refresh' if age > 3 * 3600 else
-                'Inventory export + loot since then')
+                'Click an item to mark it · blue ✓ = marked by you')
         c.create_text(PAD + 2, y + 9, anchor='w', text=clip(note, w - 2 * PAD, 5), fill=DIM, font=SMALL)
         y += 18
         if abs(h - (y + 4)) > 1:

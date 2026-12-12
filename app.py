@@ -320,7 +320,7 @@ class App:
                 zone = s.zones[-1]
             if s.end < since and zone:
                 break
-        return {'zone': zone, 'have': have, 'classes': [epic.CLASSES[a] for a in p.classes if a in epic.CLASSES],
+        return {'char': os.path.basename(self.path)[6:-4], 'zone': zone, 'have': have, 'classes': [epic.CLASSES[a] for a in p.classes if a in epic.CLASSES],
                 'export_age': time.time() - inv.mtime if inv.mtime else None}
 
     # ---- log reading ----
