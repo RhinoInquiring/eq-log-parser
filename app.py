@@ -467,7 +467,7 @@ class App:
             return '—', 'no melee at you'
         pct = {k: 100 * a[k] / a['swings'] for k in AVOIDED}
         return (f'{sum(pct.values()):.0f}%',
-                f'parry {pct["parry"]:.0f} · block {pct["block"]:.0f} · riposte {pct["riposte"]:.0f} · dodge {pct["dodge"]:.0f}')
+                f'miss {pct["miss"]:.0f} · parry {pct["parry"]:.0f} · block {pct["block"]:.0f} · riposte {pct["riposte"]:.0f} · dodge {pct["dodge"]:.0f}')
 
     def refresh(self):
         if not self.parser:

@@ -12,7 +12,7 @@ BG, HEAD_BG, ROW_BG, CARD, FG, DIM, ACCENT = '#111317', '#1e2128', '#1a1c21', '#
 BAR_COLORS = ('#3f68a8', '#a8473a', '#3f8f52', '#8a5fa8', '#3f9494', '#a85f88', '#6f7f3a', '#a8703a')
 ME_COLOR, HEAL, HEAL_DIM, XP_COLOR, PROC, DEF = '#b07d24', '#4fbf6a', '#25502f', '#7fb2ff', '#c77dff', '#5fd0c8'
 LINE_DIM = '#2c3038'
-DEF_CELLS = (('parry', 'PARRY'), ('block', 'BLOCK'), ('riposte', 'RIPOSTE'), ('dodge', 'DODGE'))
+DEF_CELLS = (('miss', 'MISS'), ('parry', 'PARRY'), ('block', 'BLOCK'), ('riposte', 'RIPOSTE'), ('dodge', 'DODGE'))
 F = 'Segoe UI'
 FONT, BOLD, SMALL, TINY, BIG = (F, 9), (F, 9, 'bold'), (F, 8), (F, 7, 'bold'), (F, 13, 'bold')
 HEAD, ROW, LINE, GRIP, PAD = 22, 20, 18, 12, 6
@@ -23,7 +23,7 @@ LINES = {
     'top_fight': 'Top hit this fight',
     'top_session': 'Top hit this session',
     'heal': 'Healing done',
-    'defense': 'Your parry / block / riposte / dodge',
+    'defense': 'Mob misses + your parry / block / riposte / dodge',
     'procs': 'Your proc rates (fight)',
     'xp': 'Experience',
 }
@@ -281,7 +281,8 @@ class Overlay:
                 x = PAD / 2 + j * cw
                 c.create_rectangle(x + 2, y, x + cw - 2, y + 44, fill=CARD, outline='')
                 c.create_text(x + 9, y + 9, anchor='w', text=lab, fill=DIM, font=TINY)
-                c.create_text(x + 9, y + 25, anchor='w', text=f'{100 * dfn[k] / dfn["swings"]:.0f}%', fill=DEF, font=BIG)
+                c.create_text(x + 9, y + 25, anchor='w', text=f'{100 * dfn[k] / dfn["swings"]:.0f}%', fill=DEF,
+                              font=BIG if cw >= 60 else BOLD)   # 5 cells: "100%" in BIG needs ~56 px
                 c.create_text(x + 9, y + 38, anchor='w', text=f'{dfn[k]:,}', fill=DIM, font=SMALL)
             y += 50
 
