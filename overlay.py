@@ -4,6 +4,7 @@ import json
 import os
 import logging
 import tkinter as tk
+from tkinter import ttk
 
 log = logging.getLogger('eqparser.overlay')
 
@@ -29,6 +30,32 @@ LINES = {
 }
 TOP_KEYS = {'top_mob': 'MOB', 'top_fight': 'FIGHT', 'top_session': 'SESSION'}
 DEFAULT_SHOW = dict.fromkeys(LINES, True)
+# sections the user can reorder (default order); the cell sections can be laid out across or down
+SECTIONS = {
+    'bars': 'Damage / healing bars',
+    'top': 'Top hits',
+    'heal': 'Healing done',
+    'defense': 'Defense',
+    'procs': 'Proc rates',
+    'xp': 'Experience',
+}
+CELL_SECTIONS = ('top', 'defense', 'xp')
+
+
+def settings(cfg):
+    """Overlay settings from its config section, with defaults filled in."""
+    order = [k for k in cfg.get('order', ()) if k in SECTIONS]
+    return {
+        'alpha': cfg.get('alpha', 0.85),
+        'bars': cfg.get('bars', 'damage'),             # 'damage' | 'healing' | 'off'
+        'style': cfg.get('style', 'cards'),            # 'cards' | 'compact'
+        'auto': cfg.get('auto', True),                 # fit height to content
+        'max_bars': cfg.get('max_bars', 5),
+        'show': {**DEFAULT_SHOW, **cfg.get('show', {})},
+        'order': order + [k for k in SECTIONS if k not in order],
+        'layout': cfg.get('layout', 'vertical'),       # 'vertical' (stacked) | 'horizontal' (side by side)
+        'dirs': {**dict.fromkeys(CELL_SECTIONS, 'across'), **cfg.get('dirs', {})},   # 'across' | 'down'
+    }
 
 
 def short(n):
@@ -66,14 +93,10 @@ class Overlay:
     def __init__(self, root, me, on_close):
         self.me, self.on_close, self.data = me, on_close, None
         self.icon = lambda ability: ''          # set by the app: ability name -> PhotoImage or ''
+        self.on_customize = None                # set by the app: opens the Customize overlay window
         cfg = load_cfg().get(self.KEY, {})
         self.cfg = cfg
-        self.alpha = cfg.get('alpha', 0.85)
-        self.bars = cfg.get('bars', 'damage')           # 'damage' | 'healing' | 'off'
-        self.style = cfg.get('style', 'cards')          # 'cards' | 'compact'
-        self.auto = cfg.get('auto', True)               # fit height to content
-        self.max_bars = cfg.get('max_bars', 5)
-        self.show = {**DEFAULT_SHOW, **cfg.get('show', {})}
+        self._load(cfg)
         self.top = t = tk.Toplevel(root)
         t.overrideredirect(True)
         t.attributes('-topmost', True)
@@ -91,6 +114,17 @@ class Overlay:
         self.c.bind('<Button-3>', self._menu)
         self.click_through = False
 
+    def _load(self, cfg):
+        for k, v in settings(cfg).items():
+            setattr(self, k, v)
+
+    def reload(self):
+        """Re-read settings the Customize window changed."""
+        self.cfg = load_cfg().get(self.KEY, {})
+        self._load(self.cfg)
+        self.top.attributes('-alpha', self.alpha)
+        self.redraw()
+
     def close(self):
         self.save()
         self.top.destroy()
@@ -102,7 +136,8 @@ class Overlay:
         save_cfg(cfg)
 
     def _state(self):
-        return {'bars': self.bars, 'style': self.style, 'auto': self.auto, 'max_bars': self.max_bars, 'show': self.show}
+        return {'bars': self.bars, 'style': self.style, 'auto': self.auto, 'max_bars': self.max_bars, 'show': self.show,
+                'order': self.order, 'layout': self.layout, 'dirs': self.dirs}
 
     def update(self, data):
         """data = {'head': str, 'dur': seconds, 'rows': fight_table rows, 'info': {...}} or None.
@@ -164,7 +199,10 @@ class Overlay:
         radio('Style', 'style', [('cards', 'Cards'), ('compact', 'Compact text')])
         radio('Bars', 'bars', [('damage', 'Damage'), ('healing', 'Healing'), ('off', 'Off')])
         radio('Bars shown', 'max_bars', [(3, '3'), (5, '5'), (8, '8'), (99, 'All')])
+        radio('Layout', 'layout', [('vertical', 'Vertical (stacked)'), ('horizontal', 'Horizontal (side by side)')])
         radio('Height', 'auto', [(True, 'Fit to content'), (False, 'Manual (drag corner)')])
+        if self.on_customize:
+            m.add_command(label='Customize…', command=self.on_customize)
         m.add_separator()
         for key, label in LINES.items():
             m.add_command(label=('✓  ' if self.show[key] else '     ') + label,
@@ -197,155 +235,311 @@ class Overlay:
             r = c.create_text(w - PAD, HEAD / 2, anchor='e', fill=DIM, font=BOLD,
                               text=f'{short(total)} {"hps" if heal_mode else "dps"}')
             c.tag_lower(c.create_rectangle(c.bbox(r)[0] - 8, 0, w, HEAD, fill=HEAD_BG, outline=''), r)
-            info = d['info']
-            room = None if self.auto else h - HEAD - self._info_height(info, w)
-            y = self._bars(rows, heal_mode, d['dur'], w, room) if self.bars != 'off' else HEAD
-            y = (self._cards if self.style == 'cards' else self._compact)(info, y, w)
+            ctx = (rows, heal_mode, d['dur'], d['info'])
+            keys = [k for k in self.order if self._has(k, ctx)]
+            y = self._layout(keys, ctx, w, h)
         if self.auto and abs(h - (y + 4)) > 1:
             self.top.geometry(f'{w}x{y + 4}')   # triggers <Configure> -> redraw at the new size
             return
         for k in (4, 8, 12):   # resize grip
             c.create_line(w - k, h - 1, w - 1, h - k, fill=DIM)
 
-    def _bars(self, rows, heal_mode, dur, w, room):
-        c, y = self.c, HEAD + 1
+    def _has(self, k, ctx):
+        """Is section k switched on and does it have something to show?"""
+        rows, _, _, info = ctx
+        s = self.show
+        if k == 'bars':
+            return self.bars != 'off' and bool(rows)
+        if k == 'top':
+            return any(s[t] and info[t] for t in TOP_KEYS)
+        if k == 'heal':
+            return s['heal'] and bool(info['heal'][1])
+        if k == 'defense':
+            dfn = info.get('defense')
+            return s['defense'] and bool(dfn and dfn['swings'])
+        if k == 'procs':
+            return s['procs'] and bool(info['procs'])
+        return s['xp']
+
+    def _new_items(self, last):
+        return [i for i in self.c.find_all() if i > last]   # canvas ids only grow
+
+    def _layout(self, keys, ctx, w, h):
+        """Draw the sections in order: stacked (vertical) or side by side in columns (horizontal)."""
+        c = self.c
+        if self.layout == 'horizontal' and len(keys) > 1:
+            cw, bottom = w / len(keys), HEAD
+            for i, k in enumerate(keys):
+                last = max(c.find_all(), default=0)
+                y = self._section(k, ctx, HEAD, cw - 4, None if self.auto else h - HEAD)
+                for item in self._new_items(last):
+                    c.move(item, i * cw + 2, 0)
+                bottom = max(bottom, y)
+            return bottom
+        room = None
+        if not self.auto and 'bars' in keys:   # bars take whatever height the other sections leave
+            room = h - HEAD - sum(self._measure(k, ctx, w) for k in keys if k != 'bars')
+        y = HEAD
+        for k in keys:
+            y = self._section(k, ctx, y, w, room)
+        return y
+
+    def _measure(self, k, ctx, w):
+        """Height section k needs; draws off-screen and measures (keeps one layout path)."""
+        last, y0 = max(self.c.find_all(), default=0), 10000
+        y1 = self._section(k, ctx, y0, w, None)
+        for item in self._new_items(last):
+            self.c.delete(item)
+        return y1 - y0
+
+    def _section(self, k, ctx, y, w, room):
+        rows, heal_mode, dur, info = ctx
+        if k == 'bars':
+            return self._bars(rows, heal_mode, dur, w, room, y)
+        if self.style == 'compact':
+            return self._lines(self._compact(k, info), y, w)
+        return getattr(self, '_card_' + k)(info, y + 4, w)
+
+    def _bars(self, rows, heal_mode, dur, w, room, y0=HEAD):
+        c, y = self.c, y0 + 1
         best = (rows[0][4] if heal_mode else rows[0][1]) if rows else 1
         for i, (name, dmg, dps, pct, heal, _) in enumerate(rows[:self.max_bars]):
-            if room is not None and y + ROW > HEAD + room:
+            if room is not None and y + ROW > y0 + room:
                 break
             val = heal if heal_mode else dmg
             color = HEAL_DIM if heal_mode else ME_COLOR if name == self.me else BAR_COLORS[i % len(BAR_COLORS)]
             c.create_rectangle(0, y, w, y + ROW, fill=ROW_BG, outline='')
             c.create_rectangle(0, y, max(2, w * val / best), y + ROW, fill=color, outline='')
-            c.create_text(5, y + ROW / 2, anchor='w', text=f'{i + 1}. {name}', fill=FG, font=FONT)
             rate = heal / max(1, dur) if heal_mode else dps
             right = f'{short(val)}  ({short(rate)})' if heal_mode else f'{short(val)}  ({short(rate)}, {pct:.0f}%)'
-            c.create_text(w - 5, y + ROW / 2, anchor='e', fill=FG, font=FONT, text=right)
+            r = c.create_text(w - 5, y + ROW / 2, anchor='e', fill=FG, font=FONT, text=right)
+            c.create_text(5, y + ROW / 2, anchor='w', text=clip(f'{i + 1}. {name}', c.bbox(r)[0] - 12), fill=FG, font=FONT)
             y += ROW + 1
         return y
-
-    def _info_height(self, info, w):
-        """Height the info section needs; draws off-screen and measures (keeps one layout path)."""
-        y0 = 10000
-        y1 = (self._cards if self.style == 'cards' else self._compact)(info, y0, w)
-        for item in self.c.find_overlapping(-1, y0 - 1, w + 1, y1 + 1):
-            self.c.delete(item)
-        return y1 - y0
 
     def _label(self, y, text):
         self.c.create_text(PAD + 2, y + 8, anchor='w', text=text, fill=DIM, font=TINY)
         return y + 15
 
-    def _cards(self, info, y, w):
-        c, show = self.c, self.show
-        y += 4
-        keys = [k for k in TOP_KEYS if show[k]]
-        if keys and any(info[k] for k in keys):
-            y = self._label(y, 'TOP HIT')
-            cw = (w - PAD) / len(keys)
-            for j, k in enumerate(keys):
-                x = PAD / 2 + j * cw
-                c.create_rectangle(x + 2, y, x + cw - 2, y + 50, fill=CARD, outline='')
-                c.create_text(x + 9, y + 9, anchor='w', text=TOP_KEYS[k], fill=DIM, font=TINY)
-                hit = info[k]
-                if not hit:
-                    c.create_text(x + 9, y + 27, anchor='w', text='—', fill=DIM, font=BIG)
-                    continue
-                amt, src, ab = hit
-                tx, img = x + 9, self.icon(ab)
-                if img:
-                    c.create_image(tx, y + 27, anchor='w', image=img)
-                    tx += 22
-                c.create_text(tx, y + 27, anchor='w', text=f'{amt:,}', fill=ACCENT, font=BIG)
-                who = ab if src == self.me else f'{src} · {ab}'
-                c.create_text(x + 9, y + 42, anchor='w', text=clip(who, cw - 14, 5), fill=DIM, font=SMALL)
-            y += 56
-
-        if show['heal'] and info['heal'][1]:
-            mine, group, hps = info['heal']
-            y = self._label(y, 'HEALING')
-            c.create_rectangle(PAD / 2 + 2, y, w - PAD / 2 - 2, y + 36, fill=CARD, outline='')
-            c.create_text(PAD + 5, y + 12, anchor='w', fill=FG, font=FONT,
-                          text=f'you {short(mine)}   ·   group {short(group)}')
-            c.create_text(w - PAD - 5, y + 12, anchor='e', text=f'{short(hps)} hps', fill=HEAL, font=BOLD)
-            x0, x1 = PAD + 5, w - PAD - 5
-            c.create_rectangle(x0, y + 25, x1, y + 30, fill=HEAL_DIM, outline='')
-            c.create_rectangle(x0, y + 25, x0 + (x1 - x0) * mine / group, y + 30, fill=HEAL, outline='')
-            y += 42
-
-        dfn = info.get('defense')
-        if show['defense'] and dfn and dfn['swings']:
-            y = self._label(y, f'DEFENSE  ·  {dfn["swings"]:,} SWINGS AT YOU')
-            cw = (w - PAD) / len(DEF_CELLS)
-            for j, (k, lab) in enumerate(DEF_CELLS):
-                x = PAD / 2 + j * cw
-                c.create_rectangle(x + 2, y, x + cw - 2, y + 44, fill=CARD, outline='')
-                c.create_text(x + 9, y + 9, anchor='w', text=lab, fill=DIM, font=TINY)
-                c.create_text(x + 9, y + 25, anchor='w', text=f'{100 * dfn[k] / dfn["swings"]:.0f}%', fill=DEF,
-                              font=BIG if cw >= 60 else BOLD)   # 5 cells: "100%" in BIG needs ~56 px
-                c.create_text(x + 9, y + 38, anchor='w', text=f'{dfn[k]:,}', fill=DIM, font=SMALL)
-            y += 50
-
-        if show['procs'] and info['procs']:
-            y = self._label(y, 'PROCS  ·  FIGHT')
-            best = max(p for _, p in info['procs']) or 1
-            for ab, pct in info['procs']:
+    def _cells(self, key, cells, y, w):
+        """cells = [(label, value, sub, image|None, color)]: one row of cards ('across') or a list ('down')."""
+        c = self.c
+        if self.dirs.get(key) == 'down':
+            for lab, val, sub, img, color in cells:
                 c.create_rectangle(PAD / 2 + 2, y, w - PAD / 2 - 2, y + 20, fill=CARD, outline='')
-                tx, img = PAD + 4, self.icon(ab)
+                c.create_text(PAD + 4, y + 10, anchor='w', text=lab, fill=DIM, font=TINY)
+                x = c.bbox(c.create_text(w - PAD - 5, y + 10, anchor='e', text=val, fill=color, font=BOLD))[0] - 4
                 if img:
-                    c.create_image(tx, y + 10, anchor='w', image=img)
-                    tx += 22
-                bx0, bx1 = w * 0.58, w - PAD - 48
-                c.create_text(tx, y + 10, anchor='w', text=clip(ab, bx0 - tx - 6), fill=FG, font=FONT)
-                c.create_rectangle(bx0, y + 7, bx1, y + 13, fill=ROW_BG, outline='')
-                c.create_rectangle(bx0, y + 7, bx0 + (bx1 - bx0) * pct / best, y + 13, fill=PROC, outline='')
-                c.create_text(w - PAD - 5, y + 10, anchor='e', text=f'{pct:.1f}%', fill=PROC, font=BOLD)
+                    c.create_image(x, y + 10, anchor='e', image=img)
+                    x -= 22
+                if sub:
+                    c.create_text(PAD + 62, y + 10, anchor='w', text=clip(sub, x - PAD - 66, 5), fill=DIM, font=SMALL)
                 y += 22
-            y += 4
+            return y + 4
+        tall = 46 if any(cell[2] for cell in cells) else 38
+        cw = (w - PAD) / len(cells)
+        for j, (lab, val, sub, img, color) in enumerate(cells):
+            x = PAD / 2 + j * cw
+            c.create_rectangle(x + 2, y, x + cw - 2, y + tall, fill=CARD, outline='')
+            c.create_text(x + 9, y + 9, anchor='w', text=lab, fill=DIM, font=TINY)
+            tx = x + 9
+            if img:
+                c.create_image(tx, y + 25, anchor='w', image=img)
+                tx += 22
+            c.create_text(tx, y + 25, anchor='w', text=val, fill=color,
+                          font=BIG if x + cw - tx >= 50 else BOLD)   # "100%" in BIG needs ~47 px
+            if sub:
+                c.create_text(x + 9, y + 39, anchor='w', text=clip(sub, cw - 14, 5), fill=DIM, font=SMALL)
+        return y + tall + 6
 
-        if show['xp']:
-            fight, session, rate = info['xp']
-            y = self._label(y, 'EXPERIENCE')
-            cells = [('FIGHT', f'+{fight:.2f}%'), ('SESSION', f'{session:.1f}%'),
-                     ('PER HOUR', f'{rate:.1f}%' if rate is not None else '—')]
-            cw = (w - PAD) / 3
-            for j, (lab, val) in enumerate(cells):
-                x = PAD / 2 + j * cw
-                c.create_rectangle(x + 2, y, x + cw - 2, y + 38, fill=CARD, outline='')
-                c.create_text(x + 9, y + 9, anchor='w', text=lab, fill=DIM, font=TINY)
-                c.create_text(x + 9, y + 25, anchor='w', text=val, fill=XP_COLOR, font=BIG)
-            y += 44
-        return y
+    def _card_top(self, info, y, w):
+        cells = []
+        for k in TOP_KEYS:
+            if not self.show[k]:
+                continue
+            hit = info[k]
+            if not hit:
+                cells.append((TOP_KEYS[k], '—', '', None, DIM))
+                continue
+            amt, src, ab = hit
+            cells.append((TOP_KEYS[k], f'{amt:,}', ab if src == self.me else f'{src} · {ab}',
+                          self.icon(ab) or None, ACCENT))
+        return self._cells('top', cells, self._label(y, 'TOP HIT'), w)
 
-    def _compact(self, info, y, w):
-        c, show = self.c, self.show
-        lines = []
-        for k, lab in (('top_mob', 'Top hit (mob)'), ('top_fight', 'Top hit (fight)'),
-                       ('top_session', 'Top hit (session)')):
-            if show[k] and info[k]:
-                amt, src, ab = info[k]
-                lines.append((lab, f'{amt:,}  {src} · {ab}'))
+    def _card_heal(self, info, y, w):
+        c = self.c
         mine, group, hps = info['heal']
-        if show['heal'] and group:
-            lines.append(('Healing', f'you {short(mine)}  ·  group {short(group)}  ·  {hps:,.0f} hps'))
-        dfn = info.get('defense')
-        if show['defense'] and dfn and dfn['swings']:
-            lines.append(('Defense', '  ·  '.join(f'{lab.lower()} {100 * dfn[k] / dfn["swings"]:.0f}%'
-                                                  for k, lab in DEF_CELLS) + f'  ({dfn["swings"]:,} swings)'))
-        if show['procs'] and info['procs']:
-            lines.append(('Procs', '  ·  '.join(f'{a} {p:.1f}%' for a, p in info['procs'])))
-        if show['xp']:
-            fight, session, rate = info['xp']
-            lines.append(('XP', f'+{fight:.2f}% fight  ·  {session:.1f}% session'
-                          + (f'  ·  {rate:.1f}%/hr' if rate is not None else '')))
-        if lines:
-            c.create_rectangle(0, y + 2, w, y + 4 + len(lines) * LINE, fill=HEAD_BG, outline='')
+        y = self._label(y, 'HEALING')
+        c.create_rectangle(PAD / 2 + 2, y, w - PAD / 2 - 2, y + 36, fill=CARD, outline='')
+        r = c.create_text(w - PAD - 5, y + 12, anchor='e', text=f'{short(hps)} hps', fill=HEAL, font=BOLD)
+        c.create_text(PAD + 5, y + 12, anchor='w', fill=FG, font=FONT,
+                      text=clip(f'you {short(mine)}   ·   group {short(group)}', c.bbox(r)[0] - PAD - 12))
+        x0, x1 = PAD + 5, w - PAD - 5
+        c.create_rectangle(x0, y + 25, x1, y + 30, fill=HEAL_DIM, outline='')
+        c.create_rectangle(x0, y + 25, x0 + (x1 - x0) * mine / group, y + 30, fill=HEAL, outline='')
+        return y + 42
+
+    def _card_defense(self, info, y, w):
+        dfn = info['defense']
+        n = dfn['swings']
+        cells = [(lab, f'{100 * dfn[k] / n:.0f}%', f'{dfn[k]:,}', None, DEF) for k, lab in DEF_CELLS]
+        return self._cells('defense', cells, self._label(y, f'DEFENSE  ·  {n:,} SWINGS AT YOU'), w)
+
+    def _card_procs(self, info, y, w):
+        c = self.c
+        y = self._label(y, 'PROCS  ·  FIGHT')
+        best = max(p for _, p in info['procs']) or 1
+        for ab, pct in info['procs']:
+            c.create_rectangle(PAD / 2 + 2, y, w - PAD / 2 - 2, y + 20, fill=CARD, outline='')
+            tx, img = PAD + 4, self.icon(ab)
+            if img:
+                c.create_image(tx, y + 10, anchor='w', image=img)
+                tx += 22
+            bx0, bx1 = w * 0.58, w - PAD - 48
+            c.create_text(tx, y + 10, anchor='w', text=clip(ab, bx0 - tx - 6), fill=FG, font=FONT)
+            c.create_rectangle(bx0, y + 7, bx1, y + 13, fill=ROW_BG, outline='')
+            c.create_rectangle(bx0, y + 7, bx0 + (bx1 - bx0) * pct / best, y + 13, fill=PROC, outline='')
+            c.create_text(w - PAD - 5, y + 10, anchor='e', text=f'{pct:.1f}%', fill=PROC, font=BOLD)
+            y += 22
+        return y + 4
+
+    def _card_xp(self, info, y, w):
+        fight, session, rate = info['xp']
+        cells = [('FIGHT', f'+{fight:.2f}%', '', None, XP_COLOR), ('SESSION', f'{session:.1f}%', '', None, XP_COLOR),
+                 ('PER HOUR', f'{rate:.1f}%' if rate is not None else '—', '', None, XP_COLOR)]
+        return self._cells('xp', cells, self._label(y, 'EXPERIENCE'), w)
+
+    def _compact(self, k, info):
+        """Section k as (label, text) lines for the Compact text style."""
+        if k == 'top':
+            return [(lab, f'{info[t][0]:,}  {info[t][1]} · {info[t][2]}')
+                    for t, lab in (('top_mob', 'Top hit (mob)'), ('top_fight', 'Top hit (fight)'),
+                                   ('top_session', 'Top hit (session)')) if self.show[t] and info[t]]
+        if k == 'heal':
+            mine, group, hps = info['heal']
+            return [('Healing', f'you {short(mine)}  ·  group {short(group)}  ·  {hps:,.0f} hps')]
+        if k == 'defense':
+            dfn = info['defense']
+            return [('Defense', '  ·  '.join(f'{lab.lower()} {100 * dfn[k] / dfn["swings"]:.0f}%'
+                                             for k, lab in DEF_CELLS) + f'  ({dfn["swings"]:,} swings)')]
+        if k == 'procs':
+            return [('Procs', '  ·  '.join(f'{a} {p:.1f}%' for a, p in info['procs']))]
+        fight, session, rate = info['xp']
+        return [('XP', f'+{fight:.2f}% fight  ·  {session:.1f}% session'
+                 + (f'  ·  {rate:.1f}%/hr' if rate is not None else ''))]
+
+    def _lines(self, lines, y, w):
+        c = self.c
+        if not lines:
+            return y
+        c.create_rectangle(0, y + 2, w, y + 4 + len(lines) * LINE, fill=HEAD_BG, outline='')
         y += 3
         for label, text in lines:
-            lab = c.create_text(PAD, y + LINE / 2, anchor='w', text=label, fill=DIM, font=BOLD)
-            c.create_text(c.bbox(lab)[2] + 6, y + LINE / 2, anchor='w', text=text, fill=FG, font=FONT)
+            x = c.bbox(c.create_text(PAD, y + LINE / 2, anchor='w', text=label, fill=DIM, font=BOLD))[2] + 6
+            c.create_text(x, y + LINE / 2, anchor='w', text=clip(text, w - x - PAD), fill=FG, font=FONT)
             y += LINE
         return y + 2
+
+
+class CustomizeWindow:
+    """Main-app window for the DPS overlay: which sections show, their order, the layout, and cells across or down.
+    Writes the overlay's config section; on_change() lets an open overlay re-read it."""
+    DIRS = [('across', 'Across'), ('down', 'Down (list)')]
+
+    def __init__(self, root, on_change):
+        self.on_change = on_change
+        self.top = t = tk.Toplevel(root)
+        t.title('Customize overlay')
+        t.resizable(False, False)
+        self.body = ttk.Frame(t, padding=14)
+        self.body.pack(fill='both', expand=True)
+        self.build()
+
+    def put(self, **kw):
+        cfg = load_cfg()
+        cfg.setdefault(Overlay.KEY, {}).update(kw)
+        save_cfg(cfg)
+        self.on_change()
+        self.top.after_idle(self.build)   # rebuild after the widget's own callback returns
+
+    def build(self):
+        for wdg in self.body.winfo_children():
+            wdg.destroy()
+        s = settings(load_cfg().get(Overlay.KEY, {}))
+        b = self.body
+
+        def combo(parent, current, options, setter):
+            labels, values = [t for _, t in options], [v for v, _ in options]
+            cb = ttk.Combobox(parent, values=labels, state='readonly', width=max(map(len, labels)) + 2)
+            cb.set(labels[values.index(current)] if current in values else labels[0])
+            cb.bind('<<ComboboxSelected>>', lambda e: setter(values[cb.current()]))
+            return cb
+
+        general = [('Style', 'style', [('cards', 'Cards'), ('compact', 'Compact text')]),
+                   ('Layout', 'layout', [('vertical', 'Vertical (stacked)'), ('horizontal', 'Horizontal (side by side)')]),
+                   ('Height', 'auto', [(True, 'Fit to content'), (False, 'Manual (drag corner)')])]
+        for r, (label, key, options) in enumerate(general):
+            ttk.Label(b, text=label).grid(row=r, column=0, sticky='w', pady=3)
+            combo(b, s[key], options, lambda v, key=key: self.put(**{key: v})).grid(
+                row=r, column=1, columnspan=3, sticky='w', pady=3)
+
+        r = len(general)
+        ttk.Separator(b).grid(row=r, column=0, columnspan=5, sticky='ew', pady=10)
+        for col, text in enumerate(('Show', 'Section', 'Order', '', 'Options')):
+            ttk.Label(b, text=text, style='Status.TLabel').grid(row=r + 1, column=col, sticky='w', padx=(0, 10))
+        order, show = s['order'], s['show']
+        for i, k in enumerate(order):
+            r += 1
+            row = r + 1
+            if k == 'bars':
+                on = s['bars'] != 'off'
+                toggle = lambda v: self.put(bars='damage' if v else 'off')
+            elif k == 'top':
+                on = any(show[t] for t in TOP_KEYS)
+                toggle = lambda v: self.put(show={**show, **dict.fromkeys(TOP_KEYS, v)})
+            else:
+                on = show[k]
+                toggle = lambda v, k=k: self.put(show={**show, k: v})
+            var = tk.BooleanVar(value=on)
+            ttk.Checkbutton(b, variable=var, command=lambda var=var, toggle=toggle: toggle(var.get())).grid(
+                row=row, column=0, sticky='w')
+            ttk.Label(b, text=SECTIONS[k]).grid(row=row, column=1, sticky='w', padx=(0, 10), pady=2)
+
+            def move(i, d):
+                o = list(order)
+                o[i], o[i + d] = o[i + d], o[i]
+                self.put(order=o)
+            up = ttk.Button(b, text='▲', width=3, command=lambda i=i: move(i, -1))
+            down = ttk.Button(b, text='▼', width=3, command=lambda i=i: move(i, 1))
+            up.grid(row=row, column=2, sticky='w')
+            down.grid(row=row, column=3, sticky='w', padx=(2, 10))
+            if i == 0:
+                up.state(['disabled'])
+            if i == len(order) - 1:
+                down.state(['disabled'])
+
+            opts = ttk.Frame(b)
+            opts.grid(row=row, column=4, sticky='w')
+            if k == 'bars':
+                combo(opts, s['bars'], [('damage', 'Damage'), ('healing', 'Healing')],
+                      lambda v: self.put(bars=v)).pack(side='left')
+                ttk.Label(opts, text='  show').pack(side='left')
+                combo(opts, s['max_bars'], [(3, '3'), (5, '5'), (8, '8'), (99, 'All')],
+                      lambda v: self.put(max_bars=v)).pack(side='left', padx=(4, 0))
+            if k == 'top':
+                for t, text in TOP_KEYS.items():
+                    v = tk.BooleanVar(value=show[t])
+                    ttk.Checkbutton(opts, text=text.title(), variable=v,
+                                    command=lambda t=t, v=v: self.put(show={**show, t: v.get()})).pack(side='left')
+            if k in CELL_SECTIONS:
+                combo(opts, s['dirs'][k], self.DIRS,
+                      lambda v, k=k: self.put(dirs={**s['dirs'], k: v})).pack(side='left', padx=(8 if k == 'top' else 0, 0))
+
+        r += 2
+        ttk.Separator(b).grid(row=r, column=0, columnspan=5, sticky='ew', pady=10)
+        ttk.Label(b, text='Changes apply to the overlay right away. Across = cards in a row, Down = one line each.',
+                  style='Status.TLabel').grid(row=r + 1, column=0, columnspan=5, sticky='w')
+        ttk.Button(b, text='Close', command=self.top.destroy).grid(row=r + 2, column=4, sticky='e', pady=(10, 0))
 
 
 class EpicOverlay(Overlay):

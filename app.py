@@ -14,7 +14,7 @@ from applog import log
 from eqlog import FIGHT_GAP, Parser, merge, player_from_path
 from icons import Icons
 import epic
-from overlay import EpicOverlay, Overlay, load_cfg, save_cfg, short
+from overlay import CustomizeWindow, EpicOverlay, Overlay, load_cfg, save_cfg, short
 
 __version__ = '0.3.0'
 LOG_DIR = r'D:\EverQuest Legends\Logs'
@@ -55,6 +55,12 @@ def dark_theme(root):
     st.map('Vertical.TScrollbar', background=[('active', SEL)])
     st.configure('TCheckbutton', background=BG, foreground=FG, indicatorbackground=PANEL, indicatorforeground=ACCENT)
     st.map('TCheckbutton', background=[('active', BG)], indicatorbackground=[('selected', PANEL)])
+    st.configure('TCombobox', background=PANEL, foreground=FG, arrowcolor=FG)
+    st.map('TCombobox', fieldbackground=[('readonly', PANEL)], foreground=[('readonly', FG)],
+           selectbackground=[('readonly', PANEL)], selectforeground=[('readonly', FG)], background=[('active', SEL)])
+    root.option_add('*TCombobox*Listbox.background', PANEL)
+    root.option_add('*TCombobox*Listbox.foreground', FG)
+    root.option_add('*TCombobox*Listbox.selectBackground', SEL)
     st.configure('Sash', sashthickness=6, gripcount=0)
     st.configure('Title.TLabel', foreground=ACCENT, font=(FONT, 16, 'bold'))
     st.configure('Status.TLabel', foreground=DIM)
@@ -176,7 +182,7 @@ class Chart:
 class App:
     def __init__(self, root, path):
         self.root, self.parser, self.stop, self.overlay, self.icons = root, None, None, None, None
-        self.epic, self.inventory = None, None
+        self.epic, self.inventory, self.custom = None, None, None
         self.lock = threading.Lock()
         self.view = ('live',)
         self.tiles_on = load_cfg().get('tiles', DEFAULT_TILES)
@@ -189,6 +195,7 @@ class App:
         ttk.Button(bar, text='Open log…', command=self.open).pack(side='left')
         self.overlay_btn = ttk.Button(bar, text='Show overlay', command=self.toggle_overlay)
         self.overlay_btn.pack(side='left', padx=(6, 0))
+        ttk.Button(bar, text='Customize overlay…', command=self.customize).pack(side='left', padx=(6, 0))
         self.epic_btn = ttk.Button(bar, text='Show epic tracker', command=self.toggle_epic)
         self.epic_btn.pack(side='left', padx=(6, 0))
         self.click_through = tk.BooleanVar(value=False)
@@ -279,8 +286,16 @@ class App:
             self.overlay.close()
         else:
             self.overlay = Overlay(self.root, self.parser.me if self.parser else '', self._overlay_closed)
+            self.overlay.on_customize = self.customize
             self.overlay_btn.config(text='Hide overlay')
             self._remember_overlay(True)
+
+    def customize(self):
+        if self.custom and self.custom.top.winfo_exists():
+            self.custom.top.deiconify()
+            self.custom.top.lift()
+        else:
+            self.custom = CustomizeWindow(self.root, lambda: self.overlay and self.overlay.reload())
 
     def _overlay_closed(self):
         self.overlay = None
