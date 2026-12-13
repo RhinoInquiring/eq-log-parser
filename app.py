@@ -16,7 +16,7 @@ from icons import Icons
 import epic
 from overlay import EpicOverlay, Overlay, load_cfg, save_cfg, short
 
-__version__ = '0.2.0'
+__version__ = '0.3.0'
 LOG_DIR = r'D:\EverQuest Legends\Logs'
 BREAK_COLS = ('Damage', 'DPS', '%', 'Hits', 'Max', 'Crit %', 'Avg', 'Proc %', 'Healing', 'Taken')
 BREAK_W = (85, 60, 45, 50, 65, 55, 60, 55, 75, 75)
