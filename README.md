@@ -25,11 +25,21 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   Damage or healing bars, then cards for top hit (mob / fight / session), healing,
   defense, procs (this fight) and XP. Right-click it for style, bars, height, opacity,
   click-through and which cards to show. Drag to move, corner to resize.
+  **Customize overlay…** picks the sections, their order, a vertical or horizontal layout,
+  and whether cards sit across in a row or down as a list.
 - **Epic tracker**: a second overlay listing the Epic 1.0 quest items for the zone you are in,
   your classes first (read from `/who`), with a ✓ on items you have. "Have" comes from the
   game's inventory export (type `/outputfile inventory` in game) plus anything looted since.
   Right-click for all zones, only your classes, hiding collected items, or picking classes.
   Checklist from the [EQ Legends wiki](https://eqlwiki.com/Epic_1.0_Checklist_by_Zones).
+- **Quests tab + quest tracker**: step-by-step walkthroughs of every class's Epic 1.0 and the
+  Crusader's Tests, with progress saved per character. Click a step to check it off. The
+  quest tracker overlay shows either the current and next step or the full walkthrough;
+  for the Crusader's Tests you pick which test you're doing. With the game's exports
+  (`/outputfile achievements` and `/outputfile faction` in game) each quest also shows its
+  achievement (done quests turn green) and the faction standing it needs, checked against yours. Walkthroughs come from the
+  [EQ Legends wiki](https://eqlwiki.com/Crusader%27s_Tests) quest pages;
+  `tools/build_quests.py` rebuilds them.
 - **Fights** hold several mobs: one ends 10 s after the last mob dies (30 s of quiet if
   nothing dies). **Sessions** end after 30 min idle or a new login.
 - **Live**: follows the log while you play, updating every second.

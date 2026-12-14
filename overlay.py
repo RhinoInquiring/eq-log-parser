@@ -714,3 +714,251 @@ class EpicOverlay(Overlay):
             return
         for k in (4, 8, 12):
             c.create_line(w - k, h - 1, w - 1, h - k, fill=DIM)
+
+
+class QuestOverlay(Overlay):
+    """Quest walkthrough: 'next' = the step to do now and the one after it; 'full' = every step, scrollable.
+    Click a step to check it off. Progress lives in quests.Progress, shared with the app's Quests tab."""
+    KEY = 'quest_overlay'
+
+    def __init__(self, root, progress, on_change, on_close):
+        super().__init__(root, '', on_close)
+        self.progress, self.on_change = progress, on_change
+        self.exports = None                                 # quests.Exports, set by the app
+        self.mode = self.cfg.get('mode', 'next')          # 'next' | 'full'
+        self.auto = self.mode == 'next'
+        self.scroll, self.follow = 0, True                  # full mode: pixels scrolled; keep the current step in view
+        self._rows = []                                     # (y0, y1, step key) drawn, for clicks
+        self.c.bind('<ButtonRelease-1>', self._release)
+        self.c.bind('<MouseWheel>', self._wheel)
+
+    def _state(self):
+        return {'mode': self.mode}
+
+    def update(self, data):
+        """data = {'char': str, 'classes': [class names]}."""
+        if data != self.data:
+            super().update(data)
+        else:
+            self.top.attributes('-topmost', True)
+
+    @property
+    def char(self):
+        return (self.data or {}).get('char', '')
+
+    def quest(self):
+        return self.progress.active(self.char, (self.data or {}).get('classes', []))
+
+    def changed(self):
+        self.follow = True
+        self.on_change()
+        self.redraw()
+
+    def _set(self, **kw):
+        super()._set(**kw)
+        if 'mode' in kw:
+            self.auto = self.mode == 'next'
+            self.follow = True
+            if not self.auto and self.top.winfo_height() < 200:
+                self.top.geometry(f'{self.top.winfo_width()}x420')
+            self.redraw()
+
+    def _release(self, e):
+        x0, y0 = self._start[:2]
+        if self._resize or abs(e.x_root - x0) > 3 or abs(e.y_root - y0) > 3:
+            return self.save()
+        for top, bottom, key in self._rows:
+            if top <= e.y < bottom:
+                self.progress.toggle(self.char, self.quest(), key)
+                self.changed()
+                return
+
+    def _wheel(self, e):
+        if self.mode == 'full':
+            self.scroll = max(0, self.scroll - e.delta // 120 * 40)
+            self.follow = False
+            self.redraw()
+
+    def _mark_now(self, on):
+        import quests
+        name = self.quest()
+        if on:
+            now = self.progress.now_next(self.char, name)[1]
+            if now:
+                self.progress.set_done(self.char, name, [now[0]], True)
+        else:   # undo: uncheck the last step checked, in walkthrough order
+            part, todo = self.progress.focus(self.char, name)
+            done = [s[0] for s in todo if s[0] in self.progress.done(self.char, name)]
+            if done:
+                self.progress.set_done(self.char, name, [done[-1]], False)
+        self.changed()
+
+    def _menu(self, e):
+        import quests
+        m = tk.Menu(self.top, tearoff=0)
+        name, char = self.quest(), self.char
+        classes = (self.data or {}).get('classes', [])
+        sub = tk.Menu(m, tearoff=0)
+        for v, text in (('next', 'Current and next step'), ('full', 'Full walkthrough')):
+            sub.add_command(label=text + ('  ✓' if self.mode == v else ''), command=lambda v=v: self._set(mode=v))
+        m.add_cascade(label='Style', menu=sub)
+        sub = tk.Menu(m, tearoff=0)
+        for q in sorted(quests.QUESTS, key=lambda q: q['class'] not in classes):
+            sub.add_command(label=('✓  ' if q['name'] == name else '     ') + q['name'],
+                            command=lambda n=q['name']: (self.progress.set_active(char, n), self.changed()))
+        m.add_cascade(label='Quest', menu=sub)
+        q = quests.BY_NAME[name]
+        if q['free']:
+            part = self.progress.focus(char, name)[0]
+            done = self.progress.done(char, name)
+            sub = tk.Menu(m, tearoff=0)
+            for pi, p in enumerate(q['parts']):
+                n = sum(f'{pi}.{si}' in done for si in range(len(p['steps'])))
+                sub.add_command(label=('✓  ' if pi == part else '     ') + f'{p["title"]}  ({n}/{len(p["steps"])})',
+                                command=lambda pi=pi: (self.progress.set_part(char, name, pi), self.changed()))
+            m.add_cascade(label='Test', menu=sub)
+        m.add_command(label='Check off the current step', command=lambda: self._mark_now(True))
+        m.add_command(label='Undo the last step checked', command=lambda: self._mark_now(False))
+        m.add_separator()
+        sub = tk.Menu(m, tearoff=0)
+        for a in (1.0, 0.85, 0.7, 0.55, 0.4):
+            sub.add_command(label=f'{a:.0%}' + ('  ✓' if self.alpha == a else ''), command=lambda a=a: self._set(alpha=a))
+        m.add_cascade(label='Opacity', menu=sub)
+        m.add_command(label='Click-through (undo in main window)', command=lambda: self.set_click_through(True))
+        m.add_command(label='Close quest tracker', command=self.close)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def _wrap(self, x, y, w, text, **kw):
+        """Wrapped text at (x, y), anchored top-left; returns the y below it."""
+        return self.c.bbox(self.c.create_text(x, y, anchor='nw', width=max(40, w - x - PAD), text=text, **kw))[3]
+
+    def redraw(self):
+        import quests
+        c = self.c
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 100:
+            return
+        c.delete('all')
+        self._rows = []
+        name = self.quest()
+        q = quests.BY_NAME[name]
+        done = self.progress.done(self.char, name)
+        part, now, nxt = self.progress.now_next(self.char, name)
+        total = sum(len(p['steps']) for p in q['parts'])
+        y = HEAD + 4
+        if self.mode == 'next':
+            y = self._draw_next(q, part, now, nxt, w, self._draw_reqs(q, w, y))
+        else:
+            y = self._draw_full(q, part, now, done, w, h, y)
+        # header last, so the scrolled list slides under it
+        c.create_rectangle(0, 0, w, HEAD, fill=HEAD_BG, outline='')
+        r = c.create_text(w - PAD, HEAD / 2, anchor='e', font=BOLD, text=f'{len(done)}/{total}',
+                          fill=HEAL if len(done) >= total else DIM)
+        c.create_text(PAD, HEAD / 2, anchor='w', text=clip('QUEST  ·  ' + name, c.bbox(r)[0] - PAD - 8),
+                      fill=ACCENT, font=BOLD)
+        if self.auto:
+            if abs(h - (y + 4)) > 1:
+                self.top.geometry(f'{w}x{y + 4}')
+                return
+        for k in (4, 8, 12):
+            c.create_line(w - k, h - 1, w - 1, h - k, fill=DIM)
+
+    def _draw_reqs(self, q, w, y):
+        """Achievement and faction lines from the game's exports; returns the y below them."""
+        import quests
+        if not self.exports:
+            return y
+        r = self.exports.requirements(q)
+        lines = []
+        if r['achievements']:
+            name, done, obj = next((a for a in r['achievements'] if a[1]), r['achievements'][0])
+            lines.append((('✓ ' if done else '○ ') + 'Achievement: ' + name + ('' if done else f'  -  {obj}'),
+                          HEAL if done else DIM))
+        if not r['achieved']:
+            for name, need, v, ok, _ in r['factions']:
+                lines.append((('✓ ' if ok else '✗ ' if ok is False else '? ') + quests.faction_text(name, need, v, ok),
+                              HEAL if ok else '#e06c5a' if ok is False else DIM))
+        for text, color in lines:
+            y = self._wrap(PAD + 4, y, w, text, fill=color, font=SMALL) + 2
+        return y + (4 if lines else 0)
+
+    def _draw_next(self, q, part, now, nxt, w, y):
+        import quests
+        c = self.c
+        if self.exports and self.exports.requirements(q)['achieved']:
+            c.create_text(PAD + 4, y + 10, anchor='w', fill=HEAL, font=BOLD, text='Quest complete! (achievement)')
+            return y + 26
+        if q['free']:
+            y = self._label(y, 'TEST  ·  ' + q['parts'][part]['title'].upper())
+        if not now:
+            c.create_text(PAD + 4, y + 12, anchor='w', fill=HEAL, font=BOLD,
+                          text='Test complete! Right-click → Test to pick another.' if q['free'] else 'Quest complete!')
+            return y + 30
+        for tag, step, color, font in (('NOW', now, FG, BOLD), ('NEXT', nxt, DIM, FONT)):
+            if not step:
+                continue
+            key, pi, text, _ = step
+            top = y
+            card = c.create_rectangle(0, 0, 0, 0, fill=CARD, outline='')   # sized once the text is laid out
+            title = q['parts'][pi]['title']
+            head = f'{tag}' + (f'  ·  {title.upper()}' if title and not q['free'] else '')
+            c.create_text(PAD + 22, y + 9, anchor='w', text=clip(head, w - PAD - 30, 5),
+                          fill=ACCENT if tag == 'NOW' else DIM, font=TINY)
+            y += 16
+            up = quests.parent(q, key)
+            if up:
+                y = self._wrap(PAD + 22, y, w, '↳ ' + up, fill=DIM, font=SMALL) + 2
+            y = self._wrap(PAD + 22, y, w, text, fill=color, font=font) + 6
+            c.coords(card, PAD / 2 + 2, top, w - PAD / 2 - 2, y)
+            c.create_oval(PAD + 3, top + 4, PAD + 13, top + 14, outline=ACCENT if tag == 'NOW' else DIM, width=2)
+            self._rows.append((top, y, key))
+            y += 4
+        c.create_text(PAD + 2, y + 8, anchor='w', fill=DIM, font=SMALL,
+                      text=clip('Click a step when it is done · right-click for options', w - 2 * PAD, 5))
+        return y + 16
+
+    def _draw_full(self, q, part, now, done, w, h, y0):
+        c = self.c
+        y = self._draw_reqs(q, w, y0 - self.scroll)
+        now_y = None
+        for pi, p in enumerate(q['parts']):
+            n = sum(f'{pi}.{si}' in done for si in range(len(p['steps'])))
+            title = (p['title'] or q['name']).upper()
+            chosen = q['free'] and pi == part
+            c.create_text(PAD + 2, y + 9, anchor='w', font=TINY, fill=ACCENT if chosen or not q['free'] else DIM,
+                          text=clip(('▶ ' if chosen else '') + f'{title}  ·  {n}/{len(p["steps"])}', w - 2 * PAD, 5))
+            y += 18
+            for si, (text, depth) in enumerate(p['steps']):
+                key = f'{pi}.{si}'
+                is_done, is_now = key in done, bool(now and key == now[0])
+                x = PAD + 18 + 14 * depth
+                top = y
+                card = c.create_rectangle(0, 0, 0, 0, fill=CARD if key == (now and now[0]) else '', outline='')
+                y = self._wrap(x, y + 3, w, text, font=BOLD if is_now else FONT,
+                               fill=DIM if is_done else FG if is_now or not q['free'] or chosen else '#b8bcc6') + 3
+                if is_now:
+                    c.coords(card, PAD / 2 + 2, top, w - PAD / 2 - 2, y)
+                    c.create_rectangle(PAD / 2 + 2, top, PAD / 2 + 4, y, fill=ACCENT, outline='')
+                    now_y = top + self.scroll
+                if is_done:
+                    c.create_text(x - 9, top + 10, text='✓', font=BOLD, fill=HEAL)
+                else:
+                    c.create_oval(x - 14, top + 5, x - 5, top + 14, outline=ACCENT if is_now else DIM, width=1)
+                self._rows.append((top, y, key))
+            y += 4
+        height = y + self.scroll - y0      # whole list, unscrolled
+        view = h - y0 - 4
+        if self.follow and now_y is not None:   # keep the current step a third of the way down
+            self.follow = False
+            want = max(0, min(now_y - y0 - view // 3, height - view))
+            if want != self.scroll:
+                self.scroll = want
+                return self._draw_full_again(q, part, now, done, w, h, y0)
+        self.scroll = max(0, min(self.scroll, max(0, height - view)))
+        self._rows = [r for r in self._rows if r[1] > HEAD and r[0] < h]
+        return y
+
+    def _draw_full_again(self, q, part, now, done, w, h, y0):
+        self.c.delete('all')
+        self._rows = []
+        return self._draw_full(q, part, now, done, w, h, y0)

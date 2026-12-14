@@ -14,7 +14,8 @@ from applog import log
 from eqlog import FIGHT_GAP, Parser, merge, player_from_path
 from icons import Icons
 import epic
-from overlay import CustomizeWindow, EpicOverlay, Overlay, load_cfg, save_cfg, short
+import quests
+from overlay import CustomizeWindow, EpicOverlay, Overlay, QuestOverlay, load_cfg, save_cfg, short
 
 __version__ = '0.3.0'
 LOG_DIR = r'D:\EverQuest Legends\Logs'
@@ -61,6 +62,10 @@ def dark_theme(root):
     root.option_add('*TCombobox*Listbox.background', PANEL)
     root.option_add('*TCombobox*Listbox.foreground', FG)
     root.option_add('*TCombobox*Listbox.selectBackground', SEL)
+    st.configure('Section.TNotebook', background=BG, borderwidth=0, tabmargins=(6, 4, 0, 0))
+    st.configure('Section.TNotebook.Tab', background=BG, foreground=DIM, padding=(22, 7), font=(FONT, 11, 'bold'))
+    st.map('Section.TNotebook.Tab', background=[('selected', PANEL), ('active', BG)], foreground=[('selected', ACCENT)],
+           expand=[('selected', (0, 0, 0, 0))], padding=[('selected', (22, 7))])
     st.configure('Sash', sashthickness=6, gripcount=0)
     st.configure('Title.TLabel', foreground=ACCENT, font=(FONT, 16, 'bold'))
     st.configure('Status.TLabel', foreground=DIM)
@@ -182,7 +187,8 @@ class Chart:
 class App:
     def __init__(self, root, path):
         self.root, self.parser, self.stop, self.overlay, self.icons = root, None, None, None, None
-        self.epic, self.inventory, self.custom = None, None, None
+        self.epic, self.inventory, self.custom, self.quest_ov = None, None, None, None
+        self.progress = quests.Progress()
         self.lock = threading.Lock()
         self.view = ('live',)
         self.tiles_on = load_cfg().get('tiles', DEFAULT_TILES)
@@ -198,16 +204,24 @@ class App:
         ttk.Button(bar, text='Customize overlay…', command=self.customize).pack(side='left', padx=(6, 0))
         self.epic_btn = ttk.Button(bar, text='Show epic tracker', command=self.toggle_epic)
         self.epic_btn.pack(side='left', padx=(6, 0))
+        self.quest_btn = ttk.Button(bar, text='Show quest tracker', command=self.toggle_quest)
+        self.quest_btn.pack(side='left', padx=(6, 0))
         self.click_through = tk.BooleanVar(value=False)
         ttk.Checkbutton(bar, text='Overlay click-through', variable=self.click_through,
                         command=lambda: [w.set_click_through(self.click_through.get())
-                                         for w in (self.overlay, self.epic) if w]
+                                         for w in (self.overlay, self.epic, self.quest_ov) if w]
                         ).pack(side='left', padx=(6, 0))
         ttk.Button(bar, text='Logs', command=lambda: os.startfile(applog.LOG_DIR)).pack(side='left', padx=(6, 0))
         self.status = ttk.Label(bar, style='Status.TLabel')
         self.status.pack(side='left', padx=10)
 
-        body = ttk.PanedWindow(root, orient='horizontal')
+        sections = ttk.Notebook(root, style='Section.TNotebook')   # top level: Combat | Quests
+        sections.pack(fill='both', expand=True)
+        combat = ttk.Frame(sections)
+        sections.add(combat, text='Combat')
+        self.quest_tab = quests.QuestTab(sections, self.progress, self.quests_changed)
+        sections.add(self.quest_tab.frame, text='Quests')
+        body = ttk.PanedWindow(combat, orient='horizontal')
         body.pack(fill='both', expand=True)
         fr, self.side = make_tree(body, ('Length', 'Kills'), (60, 50), ('Sessions & fights', 230))
         body.add(fr, weight=0)
@@ -246,6 +260,8 @@ class App:
             self.toggle_overlay()
         if load_cfg().get('epic_open'):
             self.toggle_epic()
+        if load_cfg().get('quest_open'):
+            self.toggle_quest()
         self.tick()
 
     # ---- tiles ----
@@ -322,6 +338,24 @@ class App:
         self.epic_btn.config(text='Show epic tracker')
         self._remember_overlay(False, 'epic_open')
 
+    def toggle_quest(self):
+        if self.quest_ov:
+            self.quest_ov.close()
+        else:
+            self.quest_ov = QuestOverlay(self.root, self.progress, lambda: self.quest_tab.fill_list(), self._quest_closed)
+            self.quest_btn.config(text='Hide quest tracker')
+            self._remember_overlay(True, 'quest_open')
+
+    def _quest_closed(self):
+        self.quest_ov = None
+        self.quest_btn.config(text='Show quest tracker')
+        self._remember_overlay(False, 'quest_open')
+
+    def quests_changed(self):
+        if self.quest_ov:
+            self.quest_ov.follow = True
+            self.quest_ov.redraw()
+
     def epic_data(self):
         """Current zone, classes from /who, and items held: inventory export + anything looted since it."""
         p, inv = self.parser, self.inventory
@@ -360,6 +394,7 @@ class App:
         self.icons = Icons(game_dir)
         name_server = os.path.basename(path)[6:-4]                          # eqlog_<Name>_<server>.txt
         self.inventory = epic.Inventory(game_dir, name_server)
+        self.exports = quests.Exports(game_dir, name_server)
         threading.Thread(target=self.icons.load_spells, daemon=True).start()
         self.path, self.n_fights, self.n_sess = path, 0, 0
         self.side.delete(*[i for i in self.side.get_children() if i not in ('live', 'cur')])
@@ -576,6 +611,13 @@ class App:
             if self.epic:
                 self.epic.class_icon, self.epic.item_icon = self.icons.class_icon, self.icons.item_icon
                 self.epic.update(ep)
+            qd = {'char': os.path.basename(self.path)[6:-4], 'classes': [epic.CLASSES[a] for a in p.classes if a in epic.CLASSES]}
+            self.exports.refresh()
+            qd['exports'] = (self.exports.ach_mtime, self.exports.fac_mtime)   # redraw the overlay when they change
+            self.quest_tab.set_char(qd['char'], qd['classes'], self.exports)
+            if self.quest_ov:
+                self.quest_ov.exports = self.exports
+                self.quest_ov.update(qd)
             if self.view[0] in ('live', 'cur') or not hasattr(self, '_shown'):
                 self.refresh()
                 self._shown = True
