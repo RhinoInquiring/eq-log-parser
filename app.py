@@ -11,7 +11,8 @@ from tkinter import filedialog, ttk
 
 import applog
 from applog import log
-from eqlog import FIGHT_GAP, Parser, merge, player_from_path
+from charts import REST, TAKEN, YOU, BarList, Timeline
+from eqlog import FIGHT_GAP, STEP, Parser, Session, merge, player_from_path
 from icons import Icons
 import epic
 import quests
@@ -28,13 +29,17 @@ FONT = 'Segoe UI'
 # dashboard tiles: key -> label. Right-click the tile row to pick which ones show.
 TILES = {
     'duration': 'Combat time', 'damage': 'Damage', 'dps': 'Group DPS', 'my_dps': 'Your DPS',
-    'healing': 'Healing done', 'hps': 'Group HPS', 'taken': 'Damage taken', 'avoid': 'Your avoidance', 'top_hit': 'Top hit',
+    'healing': 'Healing', 'hps': 'Group HPS', 'taken': 'Taken', 'avoid': 'Avoidance', 'top_hit': 'Top hit',
     'mobs': 'Mobs', 'xp': 'Experience', 'xp_hr': 'XP / hour', 'plat': 'Platinum',
 }
-DEFAULT_TILES = ['duration', 'damage', 'dps', 'my_dps', 'healing', 'taken', 'avoid', 'top_hit', 'mobs', 'xp',
-                 'xp_hr']
+DEFAULT_TILES = ['duration', 'damage', 'dps', 'my_dps', 'healing', 'taken', 'avoid', 'top_hit', 'mobs', 'xp_hr']
 DEF_COLS = ('Swings', 'Hit %', 'Miss %', 'Dodge %', 'Parry %', 'Block %', 'Riposte %', 'Absorb %')
 AVOIDED = ('miss', 'dodge', 'parry', 'block', 'riposte', 'absorb')
+PINS = ('live', 'cur', 'all')   # sidebar rows above the sessions
+TAKEN_COLS = ('Damage', '%', 'Hits', 'Max', 'Avg', 'Avoided', 'Avoid %')
+HEAL_COLS = ('Healing', '%', 'Casts', 'Avg')
+SETUP_COLS = ('Fights', 'Combat time', 'Damage', 'DPS', 'Taken / s', 'Avoid %', 'Melee hits', 'Procs', 'Spellblade %',
+              'Weapon procs %')
 
 
 def dark_theme(root):
@@ -69,9 +74,22 @@ def dark_theme(root):
     st.configure('Sash', sashthickness=6, gripcount=0)
     st.configure('Title.TLabel', foreground=ACCENT, font=(FONT, 16, 'bold'))
     st.configure('Status.TLabel', foreground=DIM)
+    st.configure('StatusBar.TFrame', background=PANEL)
+    st.configure('StatusBar.TLabel', background=PANEL, foreground=DIM, font=(FONT, 9))
+    st.configure('TMenubutton', background=PANEL, foreground=FG, arrowcolor=FG, padding=(10, 3))
+    st.map('TMenubutton', background=[('active', SEL)])
     st.configure('Tile.TFrame', background=PANEL)
     st.configure('TileLabel.TLabel', background=PANEL, foreground=DIM, font=(FONT, 9))
-    st.configure('TileValue.TLabel', background=PANEL, foreground=FG, font=(FONT, 17, 'bold'))
+    st.configure('TileValue.TLabel', background=PANEL, foreground=FG, font=(FONT, 15, 'bold'))
+    st.configure('Crumb.TLabel', foreground='#7fb2ff', font=(FONT, 9))
+    # Combat pages: the notebook's own tabs are hidden; a row of these sits at the top of the area instead
+    st.layout('Pages.TNotebook.Tab', [])
+    st.configure('Pages.TNotebook', background=BG, borderwidth=0, tabmargins=0)
+    st.configure('Page.Toolbutton', background=BG, foreground=DIM, padding=(16, 6), borderwidth=0, relief='flat',
+                 font=(FONT, 10))
+    st.map('Page.Toolbutton', background=[('selected', PANEL), ('active', LINE)],
+           foreground=[('selected', ACCENT), ('active', FG)])
+    st.configure('CrumbHere.TLabel', foreground=DIM, font=(FONT, 9))
     st.configure('TileSub.TLabel', background=PANEL, foreground=DIM, font=(FONT, 8))
 
 
@@ -84,6 +102,11 @@ def fmt_dur(s):
     return f'{s // 3600}:{s // 60 % 60:02}:{s % 60:02}' if s >= 3600 else f'{s // 60}:{s % 60:02}'
 
 
+def mob_list(kills, n=6):
+    names = list(dict.fromkeys(kills))
+    return ', '.join(names[:n]) + (f' +{len(names) - n} more' if len(names) > n else '') if names else '—'
+
+
 def plural(n, word):
     return f'{n} {word}{"s" * (n != 1)}'
 
@@ -94,7 +117,7 @@ def make_tree(parent, cols, widths, first=None):
     tv = ttk.Treeview(frame, columns=cols, show='tree headings' if first else 'headings', selectmode='browse')
     if first:
         tv.heading('#0', text=first[0], anchor='w')
-        tv.column('#0', width=first[1], stretch=True)
+        tv.column('#0', width=first[1], minwidth=first[1] * 3 // 4, stretch=True)
     for c, w in zip(cols, widths):
         tv.heading(c, text=c)
         tv.column(c, width=w, anchor='w' if w >= 120 else 'e', stretch=w >= 120)
@@ -111,77 +134,251 @@ def make_tree(parent, cols, widths, first=None):
 
 
 class Breakdown:
-    """Player/pet rows -> their skills and attacks -> targets hit. Remembers what was opened/closed."""
+    """Player/pet rows -> their skills and attacks -> targets hit. Remembers what was opened/closed.
+    A closed row gets its children only when opened (thousands of rows are slow to insert)."""
 
     def __init__(self, parent, icon):
         self.frame, self.tv = make_tree(parent, BREAK_COLS, BREAK_W, ('Player / skill / target', 240))
         self.icon, self.state = icon, {}   # iid -> open?
-        self.tv.bind('<<TreeviewOpen>>', lambda e: self.state.__setitem__(self.tv.focus(), True))
+        self.lazy = {}                     # iid -> function that inserts its children
+        self.tv.bind('<<TreeviewOpen>>', lambda e: self._opened(self.tv.focus()))
         self.tv.bind('<<TreeviewClose>>', lambda e: self.state.__setitem__(self.tv.focus(), False))
 
-    def fill(self, dur, rows):
+    def _opened(self, iid):
+        self.state[iid] = True
+        fill = self.lazy.pop(iid, None)
+        if fill:
+            self.tv.delete(*self.tv.get_children(iid))
+            fill()
+
+    def _later(self, iid, is_open, fill):
+        """Fill iid now if it shows open, else when it is opened."""
+        if is_open:
+            fill()
+        else:
+            self.tv.insert(iid, 'end', text='…')   # placeholder, so the row shows its arrow
+            self.lazy[iid] = fill
+
+    def fill(self, dur, rows, open_first=3):
+        """open_first: players shown open unless closed before (the rest start closed)."""
         tv = self.tv
         top = tv.yview()[0]
         tv.delete(*tv.get_children())
-        for (name, dmg, dps, pct, heal, taken), abilities in rows:
+        self.lazy = {}
+        for i, ((name, dmg, dps, pct, heal, taken), abilities) in enumerate(rows):
             pid = 'a:' + name
-            tv.insert('', 'end', iid=pid, text=name, open=self.state.get(pid, True), tags=('actor',),
+            is_open = self.state.get(pid, i < open_first)
+            tv.insert('', 'end', iid=pid, text=name, open=is_open, tags=('actor',),
                       values=(f'{dmg:,}', f'{dps:,.0f}', f'{pct:.0f}', '', '', '', '', '', f'{heal:,}', f'{taken:,}'))
-            for ab, total, hits, mx, crit, avg, proc, targets in abilities:
-                if ab.startswith('Heal: '):
-                    tv.insert(pid, 'end', text=' ' + ab[6:], image=self.icon(ab[6:]), tags=('heal',),
-                              values=('', '', '', hits, '', '', f'{avg:,.0f}', '', f'{total:,}', ''))
-                    continue
-                aid = f'{pid}|{ab}'
-                tv.insert(pid, 'end', iid=aid, text=' ' + ab, image=self.icon(ab), open=self.state.get(aid, False),
-                          values=(f'{total:,}', f'{total / dur:,.0f}', f'{100 * total / dmg:.0f}' if dmg else '',
-                                  hits, f'{mx:,}', f'{crit:.0f}', f'{avg:,.0f}',
-                                  '' if proc is None else f'{proc:.1f}', '', ''))
-                if len(targets) > 1:
-                    for tgt, t_total, t_hits, t_max in targets:
-                        tv.insert(aid, 'end', text='   ' + tgt, tags=('target',), values=(
-                            f'{t_total:,}', '', f'{100 * t_total / total:.0f}', t_hits, f'{t_max:,}', '',
-                            f'{t_total / t_hits:,.0f}', '', '', ''))
+            self._later(pid, is_open, lambda pid=pid, dmg=dmg, abilities=abilities: self._skills(pid, dur, dmg, abilities))
         tv.yview_moveto(top)
 
+    def _skills(self, pid, dur, dmg, abilities):
+        tv = self.tv
+        for ab, total, hits, mx, crit, avg, proc, targets in abilities:
+            if ab.startswith('Heal: '):
+                tv.insert(pid, 'end', text=' ' + ab[6:], image=self.icon(ab[6:]), tags=('heal',),
+                          values=('', '', '', hits, '', '', f'{avg:,.0f}', '', f'{total:,}', ''))
+                continue
+            aid = f'{pid}|{ab}'
+            is_open = self.state.get(aid, False)
+            tv.insert(pid, 'end', iid=aid, text=' ' + ab, image=self.icon(ab), open=is_open,
+                      values=(f'{total:,}', f'{total / dur:,.0f}', f'{100 * total / dmg:.0f}' if dmg else '',
+                              hits, f'{mx:,}', f'{crit:.0f}', f'{avg:,.0f}',
+                              '' if proc is None else f'{proc:.1f}', '', ''))
+            if len(targets) > 1:
+                self._later(aid, is_open, lambda aid=aid, total=total, targets=targets: [
+                    tv.insert(aid, 'end', text='   ' + tgt, tags=('target',), values=(
+                        f'{t_total:,}', '', f'{100 * t_total / total:.0f}', t_hits, f'{t_max:,}', '',
+                        f'{t_total / t_hits:,.0f}', '', '', '')) for tgt, t_total, t_hits, t_max in targets])
 
-class Chart:
-    """Area chart of DPS over time (fight) or bars of DPS per fight (session)."""
 
-    def __init__(self, parent):
-        self.c = tk.Canvas(parent, height=130, bg=PANEL, highlightthickness=0)
-        self.c.bind('<Configure>', lambda e: self.draw())
-        self.values, self.bars, self.title = [], False, ''
+class PlayerReview:
+    """One player's metrics for the sidebar's selection (a fight, a session, all sessions), optionally
+    only against one mob: summary tiles, then tabs for damage done, damage taken & defense, healing."""
+    STATS = (('dmg', 'Damage'), ('dps', 'DPS'), ('share', 'Share of group'), ('top', 'Top hit'),
+             ('hit', 'Your melee hit %'), ('taken', 'Damage taken'), ('tps', 'Taken / s'), ('avoid', 'Avoidance'),
+             ('heal', 'Healing done'), ('time', 'Combat time'))
 
-    def set(self, values, bars, title):
-        self.values, self.bars, self.title = values, bars, title
-        self.draw()
+    def __init__(self, parent, icon, on_change):
+        self.icon = icon
+        self.frame = f = ttk.Frame(parent, padding=(0, 8, 0, 0))
+        bar = ttk.Frame(f)
+        bar.pack(fill='x')
+        ttk.Label(bar, text='Player').pack(side='left')
+        self.player = ttk.Combobox(bar, state='readonly', width=22)
+        self.player.pack(side='left', padx=(6, 16))
+        ttk.Label(bar, text='Mob').pack(side='left')
+        self.mob = ttk.Combobox(bar, state='readonly', width=34)
+        self.mob.pack(side='left', padx=(6, 16))
+        self.scope = ttk.Label(bar, style='Status.TLabel')
+        self.scope.pack(side='left')
+        for cb in (self.player, self.mob):
+            cb.bind('<<ComboboxSelected>>', lambda e: on_change())
 
-    def draw(self):
-        c, vals = self.c, self.values
-        c.delete('all')
-        w, h = c.winfo_width(), c.winfo_height()
-        c.create_text(10, 12, anchor='w', text=self.title, fill=DIM, font=(FONT, 9, 'bold'))
-        if not vals:
+        grid = ttk.Frame(f)
+        grid.pack(fill='x', pady=8)
+        self.stats = {}
+        for i, (key, label) in enumerate(self.STATS):
+            t = ttk.Frame(grid, style='Tile.TFrame', padding=(10, 6))
+            t.grid(row=i // 5, column=i % 5, sticky='nsew', padx=(0, 6), pady=(0, 6))
+            grid.columnconfigure(i % 5, weight=1, uniform='stat')
+            ttk.Label(t, text=label, style='TileLabel.TLabel').pack(anchor='w')
+            v, sub = ttk.Label(t, text='—', style='TileValue.TLabel', font=(FONT, 13, 'bold')), ttk.Label(t, style='TileSub.TLabel')
+            v.pack(anchor='w')
+            sub.pack(anchor='w')
+            self.stats[key] = (v, sub)
+
+        self.pages = nb = ttk.Notebook(f)
+        nb.pack(fill='both', expand=True)
+        # damage done: skills -> targets
+        self.done = Breakdown(nb, icon)
+        nb.add(self.done.frame, text='Damage done')
+        # damage taken & defense: avoidance summary over the mobs -> their attacks
+        page = ttk.Frame(nb, padding=(0, 6, 0, 0))
+        nb.add(page, text='Damage taken & defense')
+        self._head(page, 'MELEE OUTCOMES')
+        fr, self.defense = make_tree(page, ('Swings', 'Hit') + tuple(k.capitalize() for k in AVOIDED),
+                                     (70,) + (105,) * (1 + len(AVOIDED)), ('Direction', 200))
+        self.defense.configure(height=2)
+        fr.pack(fill='x', pady=(0, 8))
+        self._head(page, 'DAMAGE TAKEN FROM MOBS')
+        fr, self.taken = make_tree(page, TAKEN_COLS, (85, 45, 60, 60, 55, 70, 65), ('Mob / attack', 260))
+        fr.pack(fill='both', expand=True)
+        # healing: done (spell -> target) | received (healer -> spell)
+        page = ttk.PanedWindow(nb, orient='horizontal')
+        nb.add(page, text='Healing')
+        self.heal_done, self.heal_got = (self._heal_tree(page, head, first) for head, first in
+                                         (('HEALING DONE', 'Spell / target'), ('HEALING RECEIVED', 'Healer / spell')))
+        # stance & invocation: your numbers per stance -> invocation the fights ran in
+        page = ttk.Frame(nb, padding=(0, 6, 0, 0))
+        nb.add(page, text='Stance & invocation')
+        self.setup_note = ttk.Label(page, style='Status.TLabel', wraplength=900, justify='left')
+        self.setup_note.pack(anchor='w', pady=(0, 4))
+        fr, self.setups = make_tree(page, SETUP_COLS, (55, 90, 80, 60, 65, 65, 80, 60, 105, 110),
+                                    ('Stance / invocation / proc', 250))
+        fr.pack(fill='both', expand=True)
+
+    @staticmethod
+    def _head(parent, text):
+        ttk.Label(parent, text=text, style='Status.TLabel', font=(FONT, 9, 'bold')).pack(anchor='w', pady=(0, 2))
+
+    def _heal_tree(self, panes, head, first):
+        box = ttk.Frame(panes, padding=(0, 6, 6, 0))
+        panes.add(box, weight=1)
+        self._head(box, head)
+        fr, tv = make_tree(box, HEAL_COLS, (85, 45, 55, 60), (first, 220))
+        fr.pack(fill='both', expand=True)
+        return tv
+
+    def choice(self):
+        """(player, mob or None) picked."""
+        mob = self.mob.get()
+        return self.player.get(), (None if not mob or mob.startswith('All mobs') else mob)
+
+    def fill(self, d):
+        players, me = d['players'], self.player.get()
+        self.player['values'] = players
+        if me not in players:
+            self.player.set(d['me'] if d['me'] in players else players[0] if players else '')
+        mobs = [f'All mobs ({len(d["mobs"])})'] + d['mobs']
+        self.mob['values'] = mobs
+        if self.mob.get() not in mobs:
+            self.mob.set(mobs[0])
+        self.scope.config(text=d['scope'])
+        for key, (value, sub) in d['stats'].items():
+            self.stats[key][0].config(text=value)
+            self.stats[key][1].config(text=sub)
+        self.done.fill(d['dur'], d['done'], open_first=1)
+        self._fill_defense(d['player'], d['inc'], d['out'])
+        self._fill_taken(d['taken'])
+        for tv, rows, icon_col in ((self.heal_done, d['heal_done'], 0), (self.heal_got, d['heal_got'], 1)):
+            self._fill_heal(tv, rows, icon_col)
+        self._fill_setups(d)
+
+    def _fill_setups(self, d):
+        tv, rows = self.setups, d['setups']
+        top = tv.yview()[0]
+        opened = {i for i in tv.get_children() if tv.item(i, 'open')} | {
+            k for i in tv.get_children() for k in tv.get_children(i) if tv.item(k, 'open')}
+        first = not tv.get_children()
+        tv.delete(*tv.get_children())
+        if d['player'] != d['me']:
+            self.setup_note.config(text=f'The log only shows your own stance and invocation, not {d["player"]}\'s.')
             return
-        top = max(vals) or 1
-        c.create_text(w - 10, 12, anchor='e', text=f'peak {short(top)}', fill=DIM, font=(FONT, 9))
-        x0, y0, x1, y1 = 10, 26, w - 10, h - 8
-        for k in (0.5, 1):
-            y = y1 - (y1 - y0) * k
-            c.create_line(x0, y, x1, y, fill=LINE)
-        n = len(vals)
-        if self.bars:
-            bw = (x1 - x0) / n
-            for i, v in enumerate(vals):
-                c.create_rectangle(x0 + i * bw + 1, y1 - (y1 - y0) * v / top, x0 + (i + 1) * bw - 1, y1,
-                                   fill=ACCENT, outline='')
-        else:
-            pts = [(x0 + (x1 - x0) * (i / max(1, n - 1)), y1 - (y1 - y0) * v / top) for i, v in enumerate(vals)]
-            if n == 1:
-                pts.append((x1, pts[0][1]))
-            c.create_polygon([(x0, y1)] + pts + [(x1, y1)], fill='#4a3d27', outline='')
-            c.create_line(pts, fill=ACCENT, width=2)
+        self.setup_note.config(text='Your numbers per stance and invocation (the game logs each switch). "?" = before '
+                                    'the log shows one; a fight with a switch in it counts as "switched mid-fight". '
+                                    'Spellblade % = hits of a spell you nuke with that no cast of yours led to, per '
+                                    'melee hit, ± its 95% range; weapon procs % = other spell procs (weapon, Vampiric '
+                                    'Embrace...). Spellblade is split by the gem-1 spell its procs show ("no proc '
+                                    'seen": gem 1 may hold a spell that does no damage). Open a row for each spell that '
+                                    'hit with no cast of yours, per 100 melee hits. Whole fights: the Mob filter does '
+                                    'not apply here.')
+        pct = lambda n, hits: f'{100 * n / hits:.2f} ±{196 * ((n / hits) * (1 - n / hits) / hits) ** 0.5:.2f}' if hits else '—'
+
+        def cells(n, t, dmg, taken, sw, av, hits, blade, weapon, *_):
+            return (f'{n:,}', fmt_dur(t), short(dmg), f'{dmg / max(1, t):,.0f}', f'{taken / max(1, t):,.0f}',
+                    f'{100 * av / sw:.0f}' if sw else '—', f'{hits:,}', f'{blade + weapon:,}', pct(blade, hits),
+                    f'{100 * weapon / hits:.1f}' if hits else '—')
+        stances = {}
+        for r in rows:
+            stances.setdefault(r[0], []).append(r)
+        for st, rs in sorted(stances.items(), key=lambda x: -sum(r[3] for r in x[1])):
+            tot = [sum(r[i] for r in rs) for i in range(2, 11)]
+            sid = tv.insert('', 'end', iid=f's|{st}', text=st, tags=('actor',), values=cells(*tot),
+                            open=f's|{st}' in opened or first and len(stances) <= 3)
+            for r in rs:
+                iid = f'i|{st}|{r[1]}'
+                tv.insert(sid, 'end', iid=iid, text='   ' + r[1], values=cells(*r[2:]), open=iid in opened)
+                for sp, n in sorted(r[11].items(), key=lambda x: -x[1]):   # each proc spell, per 100 melee hits
+                    blade = sp in d['blade']
+                    tv.insert(iid, 'end', text=f'  {sp}' + ('  (Spellblade)' if blade else ''), image=self.icon(sp),
+                              tags=('heal',) if blade else ('target',),
+                              values=('',) * 7 + (f'{n:,}', pct(n, r[8]) if blade else '',
+                                                  '' if blade else (f'{100 * n / r[8]:.2f}' if r[8] else '—')))
+        if not rows:
+            tv.insert('', 'end', text='No fights here.', tags=('target',))
+        tv.yview_moveto(top)
+
+    def _fill_defense(self, player, inc, out):
+        tv = self.defense
+        tv.delete(*tv.get_children())
+        for text, a in ((f'Mobs swinging at {player}', inc), (f'{player} swinging at mobs', out)):
+            n = a['swings']
+            cell = lambda k: f'{a[k]:,} ({100 * a[k] / n:.0f}%)' if n and a[k] else '—'
+            tv.insert('', 'end', text=text, tags=('actor',), values=(f'{n:,}', cell('hits'), *map(cell, AVOIDED)))
+
+    def _fill_taken(self, taken):
+        tv, total = self.taken, sum(r[1] for r in taken) or 1
+        top = tv.yview()[0]
+        tv.delete(*tv.get_children())
+        for mob, dmg, hits, mx, avoided, attacks in taken:
+            swings = hits + avoided
+            mid = tv.insert('', 'end', text=mob, tags=('actor',), open=len(taken) == 1, values=(
+                f'{dmg:,}', f'{100 * dmg / total:.0f}', f'{hits:,}', f'{mx:,}', f'{dmg / hits:,.0f}' if hits else '',
+                f'{avoided:,}', f'{100 * avoided / swings:.0f}' if swings else ''))
+            for ab, a_dmg, a_hits, a_max in attacks:
+                tv.insert(mid, 'end', text=' ' + ab, image=self.icon(ab), values=(
+                    f'{a_dmg:,}', f'{100 * a_dmg / dmg:.0f}' if dmg else '', f'{a_hits:,}', f'{a_max:,}',
+                    f'{a_dmg / a_hits:,.0f}', '', ''))
+        if not taken:
+            tv.insert('', 'end', text='No damage taken from mobs here.', tags=('target',))
+        tv.yview_moveto(top)
+
+    def _fill_heal(self, tv, rows, icon_col):
+        """rows: [(name, total, casts, [(sub, total, casts)])]; icon_col 0 = spells on top, 1 = spells below."""
+        total = sum(r[1] for r in rows) or 1
+        tv.delete(*tv.get_children())
+        for name, amount, casts, subs in rows:
+            iid = tv.insert('', 'end', text=' ' + name, tags=('actor',), open=len(rows) <= 3,
+                            image=self.icon(name) if icon_col == 0 else '', values=(
+                                f'{amount:,}', f'{100 * amount / total:.0f}', f'{casts:,}', f'{amount / casts:,.0f}'))
+            for sub, s_amount, s_casts in subs:
+                tv.insert(iid, 'end', text='   ' + sub, image=self.icon(sub) if icon_col == 1 else '', tags=('heal',),
+                          values=(f'{s_amount:,}', f'{100 * s_amount / amount:.0f}' if amount else '', f'{s_casts:,}',
+                                  f'{s_amount / s_casts:,.0f}'))
+        if not rows:
+            tv.insert('', 'end', text='No healing here.', tags=('target',))
 
 
 class App:
@@ -196,61 +393,104 @@ class App:
         root.geometry('1400x860')
         dark_theme(root)
 
-        bar = ttk.Frame(root, padding=6)
-        bar.pack(fill='x')
-        ttk.Button(bar, text='Open log…', command=self.open).pack(side='left')
-        self.overlay_btn = ttk.Button(bar, text='Show overlay', command=self.toggle_overlay)
-        self.overlay_btn.pack(side='left', padx=(6, 0))
-        ttk.Button(bar, text='Customize overlay…', command=self.customize).pack(side='left', padx=(6, 0))
-        self.epic_btn = ttk.Button(bar, text='Show epic tracker', command=self.toggle_epic)
-        self.epic_btn.pack(side='left', padx=(6, 0))
-        self.quest_btn = ttk.Button(bar, text='Show quest tracker', command=self.toggle_quest)
-        self.quest_btn.pack(side='left', padx=(6, 0))
-        self.click_through = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar, text='Overlay click-through', variable=self.click_through,
-                        command=lambda: [w.set_click_through(self.click_through.get())
-                                         for w in (self.overlay, self.epic, self.quest_ov) if w]
-                        ).pack(side='left', padx=(6, 0))
-        ttk.Button(bar, text='Logs', command=lambda: os.startfile(applog.LOG_DIR)).pack(side='left', padx=(6, 0))
-        self.status = ttk.Label(bar, style='Status.TLabel')
-        self.status.pack(side='left', padx=10)
+        # bottom status bar: log file, character, counts | live state, errors (click opens the app log folder)
+        sbar = ttk.Frame(root, style='StatusBar.TFrame', padding=(10, 4))
+        sbar.pack(side='bottom', fill='x')
+        self.status = ttk.Label(sbar, style='StatusBar.TLabel')
+        self.status.pack(side='left')
+        self.live = ttk.Label(sbar, style='StatusBar.TLabel')
+        self.live.pack(side='right')
+        self.errs = ttk.Label(sbar, style='StatusBar.TLabel', foreground='#e06c5a', cursor='hand2')
+        self.errs.pack(side='right', padx=(0, 14))
+        self.errs.bind('<Button-1>', lambda e: os.startfile(applog.LOG_DIR))
 
         sections = ttk.Notebook(root, style='Section.TNotebook')   # top level: Combat | Quests
         sections.pack(fill='both', expand=True)
+        # app controls sit on the right of the section tab row
+        ctl = ttk.Frame(root)
+        ctl.place(relx=1.0, x=-10, y=6, anchor='ne')
+        self.show_dps, self.show_epic, self.show_quest = (tk.BooleanVar(value=False) for _ in range(3))
+        self.click_through = tk.BooleanVar(value=False)
+        ov = ttk.Menubutton(ctl, text='Overlays')
+        m = tk.Menu(ov, tearoff=0)
+        m.add_checkbutton(label='DPS meter', variable=self.show_dps, command=self.toggle_overlay)
+        m.add_checkbutton(label='Epic item tracker', variable=self.show_epic, command=self.toggle_epic)
+        m.add_checkbutton(label='Quest tracker', variable=self.show_quest, command=self.toggle_quest)
+        m.add_separator()
+        m.add_command(label='Customize DPS meter…', command=self.customize)
+        m.add_checkbutton(label='Click-through (clicks go to the game)', variable=self.click_through,
+                          command=lambda: [w.set_click_through(self.click_through.get())
+                                           for w in (self.overlay, self.epic, self.quest_ov) if w])
+        ov['menu'] = m
+        ov.pack(side='left')
+        ttk.Button(ctl, text='Open log…', command=self.open).pack(side='left', padx=(6, 0))
+        ttk.Button(ctl, text='App logs', command=lambda: os.startfile(applog.LOG_DIR)).pack(side='left', padx=(6, 0))
         combat = ttk.Frame(sections)
         sections.add(combat, text='Combat')
         self.quest_tab = quests.QuestTab(sections, self.progress, self.quests_changed)
         sections.add(self.quest_tab.frame, text='Quests')
         body = ttk.PanedWindow(combat, orient='horizontal')
         body.pack(fill='both', expand=True)
-        fr, self.side = make_tree(body, ('Length', 'Kills'), (60, 50), ('Sessions & fights', 230))
+        fr, self.side = make_tree(body, ('Length', 'Kills'), (60, 45), ('Sessions & fights', 235))
         body.add(fr, weight=0)
         self.side.insert('', 'end', iid='live', text='●  Current fight', tags=('pin',))
         self.side.insert('', 'end', iid='cur', text='●  Current session', tags=('pin',))
+        self.side.insert('', 'end', iid='all', text='●  All sessions', tags=('pin',))
         self.side.selection_set('live')
         self.side.bind('<<TreeviewSelect>>', lambda e: self.select())
 
-        dash = ttk.Frame(body, padding=(12, 8))
+        dash = ttk.Frame(body, padding=(12, 6))
         body.add(dash, weight=1)
+        self.pagebar = ttk.Frame(dash)   # Overview | Players | Loot | Defense | Player review (filled below)
+        self.pagebar.pack(fill='x', pady=(0, 8))
+        self.page = tk.IntVar(value=0)
+        self.crumbs = ttk.Frame(dash)   # All sessions › session › fight, each clickable to go back up
+        self.crumbs.pack(anchor='w')
+        self._crumbs = None
         self.title = ttk.Label(dash, style='Title.TLabel', text='Waiting for a fight…')
         self.title.pack(anchor='w')
-        self.subtitle = ttk.Label(dash, style='Status.TLabel')
-        self.subtitle.pack(anchor='w', pady=(0, 8))
+        self.subtitle = ttk.Label(dash, style='Status.TLabel', justify='left')
+        self.subtitle.pack(fill='x', pady=(0, 8))
+        self.subtitle.bind('<Configure>', lambda e: self.subtitle.config(wraplength=max(200, e.width - 4)))
         self.tile_row = ttk.Frame(dash)
         self.tile_row.pack(fill='x')
         self.tile_row.bind('<Button-3>', self.tile_menu)
+        self.tile_row.bind('<Configure>', lambda e: self.layout_tiles(e.width))
         self.tiles = {}
         self.build_tiles()
-        self.chart = Chart(dash)
-        self.chart.c.pack(fill='x', pady=10)
-        nb = ttk.Notebook(dash)
+        nb = ttk.Notebook(dash, style='Pages.TNotebook')
         nb.pack(fill='both', expand=True)
+        # Overview: timeline on top; damage by player, the focused player's abilities, damage they took below.
+        # Click a bar to drill in: a fight / session, a player (focuses the other two), an ability (Players
+        # table), a mob (Player review filtered to it).
+        ov = ttk.Frame(nb, padding=(0, 8, 0, 0))
+        nb.add(ov, text='Overview')
+        self.timeline = Timeline(ov, on_click=self.drill_to)
+        self.timeline.c.grid(row=0, column=0, columnspan=3, sticky='nsew', pady=(0, 8))
+        self.player_chart = BarList(ov, REST, on_click=self.focus_player)
+        self.ability_chart = BarList(ov, YOU, on_click=self.open_ability)
+        self.taken_chart = BarList(ov, TAKEN, on_click=self.open_mob)
+        for i, ch in enumerate((self.player_chart, self.ability_chart, self.taken_chart)):
+            ch.c.grid(row=1, column=i, sticky='nsew', padx=(0 if i == 0 else 4, 0 if i == 2 else 4))
+            ov.columnconfigure(i, weight=1, uniform='chart')
+        ov.rowconfigure(0, weight=2)
+        ov.rowconfigure(1, weight=3)
+        self.focus = None   # player the ability / damage-taken charts show; None = you
         self.breakdown = Breakdown(nb, lambda ab: self.icons.get(ab) if self.icons else '')
         nb.add(self.breakdown.frame, text='Players')
         self.loot = tk.Text(nb, wrap='none', bg=PANEL, fg=FG, relief='flat', font=(FONT, 10), padx=8, pady=6)
         nb.add(self.loot, text='Loot')
         fr, self.defense = make_tree(nb, DEF_COLS, (70,) * len(DEF_COLS), ('Melee: who attacked whom', 260))
         nb.add(fr, text='Defense')
+        self.review = PlayerReview(nb, lambda ab: self.icons.get(ab) if self.icons else '', self.refresh_review)
+        nb.add(self.review.frame, text='Player review')
+        self.tabs = nb
+        for i, tab in enumerate(nb.tabs()):
+            ttk.Radiobutton(self.pagebar, text=nb.tab(tab, 'text'), style='Page.Toolbutton', variable=self.page,
+                            value=i, command=lambda i=i: nb.select(i), takefocus=False).pack(side='left', padx=(0, 2))
+        ttk.Separator(dash).place(in_=self.pagebar, relx=0, rely=1.0, relwidth=1.0)
+        nb.bind('<<NotebookTabChanged>>', lambda e: self.tab_changed())
+        self.scope = None   # (fights, fight shown, is one fight) for the sidebar's selection
 
         if path:
             self.load(path)
@@ -268,11 +508,10 @@ class App:
     def build_tiles(self):
         for w in self.tile_row.winfo_children():
             w.destroy()
-        self.tiles = {}
-        for i, key in enumerate(k for k in TILES if k in self.tiles_on):
-            t = ttk.Frame(self.tile_row, style='Tile.TFrame', padding=(12, 8))
-            t.grid(row=i // 6, column=i % 6, sticky='nsew', padx=(0, 8), pady=(0, 8))
-            self.tile_row.columnconfigure(i % 6, weight=1, uniform='tile')
+        self.tiles, self.tile_frames, self._tile_cols = {}, [], None
+        for key in (k for k in TILES if k in self.tiles_on):
+            t = ttk.Frame(self.tile_row, style='Tile.TFrame', padding=(10, 6))
+            self.tile_frames.append(t)
             labels = [ttk.Label(t, text=TILES[key], style='TileLabel.TLabel'),
                       ttk.Label(t, text='—', style='TileValue.TLabel'), ttk.Label(t, style='TileSub.TLabel')]
             for lab in labels:
@@ -280,6 +519,18 @@ class App:
             for w in (t, *labels):
                 w.bind('<Button-3>', self.tile_menu)
             self.tiles[key] = labels
+        self.layout_tiles(self.tile_row.winfo_width())
+
+    def layout_tiles(self, width):
+        """Tiles in rows of 3-10, as many as fit at about 100 px each."""
+        cols = max(3, min(10, width // 100)) if width > 1 else 10
+        if cols == self._tile_cols:
+            return
+        self._tile_cols = cols
+        for c in range(10):
+            self.tile_row.columnconfigure(c, weight=1 if c < cols else 0, uniform='tile' if c < cols else '')
+        for i, t in enumerate(self.tile_frames):
+            t.grid(row=i // cols, column=i % cols, sticky='nsew', padx=(0, 8), pady=(0, 8))
 
     def tile_menu(self, e):
         m = tk.Menu(self.root, tearoff=0)
@@ -303,7 +554,7 @@ class App:
         else:
             self.overlay = Overlay(self.root, self.parser.me if self.parser else '', self._overlay_closed)
             self.overlay.on_customize = self.customize
-            self.overlay_btn.config(text='Hide overlay')
+            self.show_dps.set(True)
             self._remember_overlay(True)
 
     def customize(self):
@@ -316,7 +567,7 @@ class App:
     def _overlay_closed(self):
         self.overlay = None
         self.click_through.set(False)
-        self.overlay_btn.config(text='Show overlay')
+        self.show_dps.set(False)
         self._remember_overlay(False)
 
     @staticmethod
@@ -330,12 +581,12 @@ class App:
             self.epic.close()
         else:
             self.epic = EpicOverlay(self.root, self._epic_closed)
-            self.epic_btn.config(text='Hide epic tracker')
+            self.show_epic.set(True)
             self._remember_overlay(True, 'epic_open')
 
     def _epic_closed(self):
         self.epic = None
-        self.epic_btn.config(text='Show epic tracker')
+        self.show_epic.set(False)
         self._remember_overlay(False, 'epic_open')
 
     def toggle_quest(self):
@@ -343,18 +594,34 @@ class App:
             self.quest_ov.close()
         else:
             self.quest_ov = QuestOverlay(self.root, self.progress, lambda: self.quest_tab.fill_list(), self._quest_closed)
-            self.quest_btn.config(text='Hide quest tracker')
+            self.show_quest.set(True)
             self._remember_overlay(True, 'quest_open')
 
     def _quest_closed(self):
         self.quest_ov = None
-        self.quest_btn.config(text='Show quest tracker')
+        self.show_quest.set(False)
         self._remember_overlay(False, 'quest_open')
 
     def quests_changed(self):
         if self.quest_ov:
             self.quest_ov.follow = True
             self.quest_ov.redraw()
+
+    def bag_counts(self):
+        """(item key -> how many held, item key -> name): inventory export + items looted since it."""
+        inv = self.inventory
+        inv.refresh()
+        counts, names = dict(inv.counts), dict(inv.names)
+        since = inv.mtime or 0
+        for s in reversed(self.parser.sessions):
+            for t, item, _ in s.loot:
+                if t > since:
+                    k = epic.item_key(item)
+                    counts[k] = counts.get(k, 0) + 1
+                    names.setdefault(k, item)
+            if s.end < since:
+                break
+        return counts, names
 
     def epic_data(self):
         """Current zone, classes from /who, and items held: inventory export + anything looted since it."""
@@ -392,12 +659,13 @@ class App:
         self.parser = Parser(player_from_path(path))
         game_dir = os.path.dirname(os.path.dirname(os.path.abspath(path)))   # <game>/Logs/eqlog_*.txt
         self.icons = Icons(game_dir)
+        self.quest_tab.item_icon = self.icons.item_icon
         name_server = os.path.basename(path)[6:-4]                          # eqlog_<Name>_<server>.txt
         self.inventory = epic.Inventory(game_dir, name_server)
         self.exports = quests.Exports(game_dir, name_server)
         threading.Thread(target=self.icons.load_spells, daemon=True).start()
         self.path, self.n_fights, self.n_sess = path, 0, 0
-        self.side.delete(*[i for i in self.side.get_children() if i not in ('live', 'cur')])
+        self.side.delete(*[i for i in self.side.get_children() if i not in PINS])
         self.view = ('live',)
         self.stop = threading.Event()
         threading.Thread(target=self.read, args=(path, self.parser, self.stop), daemon=True).start()
@@ -450,12 +718,14 @@ class App:
         sel = self.side.selection()
         if sel:
             iid = sel[0]
-            self.view = (iid,) if iid in ('live', 'cur') else (iid[0], int(iid[1:]))
+            self.view = (iid,) if iid in PINS else (iid[0], int(iid[1:]))
             self.refresh()
 
     def snapshot(self):
         """Everything the dashboard shows for self.view. Call under the lock."""
         p, v = self.parser, self.view
+        if v[0] == 'all':
+            return self.snapshot_all()
         if v[0] == 'live':
             f = p.fight or (p.fights[-1] if p.fights else None)
             if not f:
@@ -471,6 +741,32 @@ class App:
                 return None
             f = fights[0] if is_fight else merge(fights)
         s = p.sessions[si]
+        self.scope = (fights, f, is_fight)
+        return self.dashboard(f, fights, is_fight, s, s.end - s.start)
+
+    def snapshot_all(self):
+        """Every fight in the log as one view; the session-only tiles use totals over all sessions."""
+        p = self.parser
+        fights = p.fights + ([p.fight] if p.fight else [])
+        if not fights:
+            return None
+        key = (len(fights), fights[-1].end)
+        if getattr(self, '_all_key', None) == key:
+            self.scope = (fights, self._all, False)
+            return self._all_snap
+        self._all_key, self._all = key, merge(fights)
+        s = Session(p.sessions[0].start)
+        s.end, s.kills = p.sessions[-1].end, sum(x.kills for x in p.sessions)
+        s.xp, s.copper = sum(x.xp for x in p.sessions), sum(x.copper for x in p.sessions)
+        s.loot = [x for ss in p.sessions for x in ss.loot]
+        s.zones = list(dict.fromkeys(z for ss in p.sessions for z in ss.zones))
+        self.scope = (fights, self._all, False)
+        self._all_snap = self.dashboard(self._all, fights, False, s, sum(x.end - x.start for x in p.sessions if x.fights))
+        return self._all_snap
+
+    def dashboard(self, f, fights, is_fight, s, played_s):
+        """Tiles, chart, breakdown... for fight f (one fight, or several merged) in session s."""
+        p, v = self.parser, self.view
         dur = f.duration
         rows = p.fight_table(f)
         me = next((r for r in rows if r[0] == p.me), None)
@@ -478,19 +774,44 @@ class App:
         mine, heal = p.healing(f)
         taken = sum(r[5] for r in rows)
         top = p.top_hit(f)
-        hours = (s.end - s.start) / 3600
-        played = fmt_dur(s.end - s.start)
+        hours = played_s / 3600
+        played = fmt_dur(played_s)
         if is_fight:
             state = ('in combat' if not f.over(self.now()) else f'ended {fmt_dur(self.now() - f.end)} ago'
                      if v[0] == 'live' else f'ended {fmt_t(f.end, "%H:%M:%S")}')
             title = f.target or p.fight_title(f)
-            sub = f'{fmt_t(f.start)}  ·  {state}  ·  {plural(f.mobs, "mob")}: {", ".join(dict.fromkeys(f.kills)) or "—"}'
-            chart = (p.dps_series(f), False, 'Group DPS over time (5 s)')
+            stance, invoke = p.setup(f)
+            sf = p.session_fights(f.sess) if 0 <= f.sess < len(p.sessions) else []
+            gem = 'Spellblade' in f.invokes and f in sf and p.gems1(sf)[sf.index(f)]
+            sub = (f'{fmt_t(f.start)}  ·  {state}  ·  {plural(f.mobs, "mob")}: {mob_list(f.kills)}'
+                   f'  ·  stance {stance}  ·  invocation {invoke}' + (f' ({gem} in gem 1)' if gem else ''))
+            chart = ('area', [(fmt_dur(i * STEP), you, max(0.0, g - you), None) for i, (g, you) in
+                              enumerate(zip(p.dps_series(f), p.my_series(f)))],
+                     'DPS over the fight  ·  5 s steps')
             loot = [x for x in s.loot if f.start <= x[0] <= f.end + FIGHT_GAP + 30]
+        elif v[0] == 'all':
+            title = f'All sessions  ·  since {fmt_t(s.start, "%a %b %d %Y")}'
+            sessions = [x for x in p.sessions if x.fights]
+            sub = f'{played} played  ·  {plural(len(fights), "fight")}  ·  {plural(len(sessions), "session")}  ·  {plural(len(s.zones), "zone")}'
+            pts = []
+            for i, ss in enumerate(p.sessions):
+                if ss.fights:
+                    t = max(1, sum(x.duration for x in ss.fights))
+                    me_d = sum(p.my_damage(x) for x in ss.fights)
+                    pts.append((fmt_t(ss.start, '%a %b %d  %H:%M'), me_d / t,
+                                (sum(p.fight_damage(x) for x in ss.fights) - me_d) / t, f's{i}'))
+            chart = ('bars', pts, 'DPS per session', 'click a bar to open the session')
+            loot = s.loot
         else:
             title = ('Current session' if v[0] == 'cur' else 'Session') + f'  ·  {fmt_t(s.start, "%a %b %d %H:%M")}'
-            sub = f'{played} played  ·  {plural(len(fights), "fight")}  ·  ' + (', '.join(s.zones) or 'no zone seen')
-            chart = ([p.fight_damage(x) / x.duration for x in fights], True, 'Group DPS per fight')
+            zones = list(dict.fromkeys(s.zones))
+            sub = f'{played} played  ·  {plural(len(fights), "fight")}  ·  ' + (
+                ', '.join(zones[:5]) + (f' +{len(zones) - 5} more' if len(zones) > 5 else '') if zones else 'no zone seen')
+            idx = {id(x): i for i, x in enumerate(p.fights)}   # the open fight is not in p.fights yet
+            chart = ('bars', [(f'{fmt_t(x.start, "%H:%M")}  {p.fight_title(x)}', p.my_damage(x) / x.duration,
+                               (p.fight_damage(x) - p.my_damage(x)) / x.duration,
+                               f'f{idx[id(x)]}' if id(x) in idx else None) for x in fights],
+                     'DPS per fight', 'click a bar to open the fight')
             loot = s.loot
         tiles = {
             'duration': (fmt_dur(dur), 'in combat' if is_fight else f'of {played} played'),
@@ -502,13 +823,15 @@ class App:
             'taken': (short(taken), f'you {short(me[5]) if me else 0}'),
             'top_hit': (f'{top[0]:,}' if top else '—', f'{top[1]} · {top[2]}' if top else ''),
             'mobs': (str(f.mobs if is_fight else len(f.kills)), 'this fight' if is_fight else 'killed'),
-            'xp': (f'{f.xp:.2f}%', 'this fight' if is_fight else 'this session'),
-            'xp_hr': (f'{s.xp / hours:.1f}%' if hours >= 0.1 else '—', 'session rate'),
-            'plat': (f'{s.copper / 1000:,.1f}', 'looted this session'),
+            'xp': (f'{f.xp:.2f}%', 'this fight' if is_fight else 'all sessions' if v[0] == 'all' else 'this session'),
+            'xp_hr': (f'{s.xp / hours:.1f}%' if hours >= 0.1 else '—', 'played-time rate' if v[0] == 'all' else 'session rate'),
+            'plat': (f'{s.copper / 1000:,.1f}', 'looted, all sessions' if v[0] == 'all' else 'looted this session'),
             'avoid': self.avoid_tile(p.avoidance(f, p.me)),
         }
-        abilities = [(r, p.fight_abilities(f, r[0])) for r in rows]
-        defense = [(r[0], p.avoidance(f, r[0]), p.avoidance(f, r[0], False)) for r in rows]
+        ab, av = p.all_abilities(f), p.all_avoidance(f)
+        none = (dict.fromkeys(('swings', 'hits', *AVOIDED, 'other'), 0),) * 2
+        abilities = [(r, ab.get(r[0], [])) for r in rows]
+        defense = [(r[0], *av.get(r[0], none)) for r in rows]
         return title, sub, tiles, chart, (dur, abilities), loot, defense
 
     @staticmethod
@@ -524,17 +847,24 @@ class App:
             return
         with self.lock:
             snap = self.snapshot()
+            if snap:
+                names = [r[0] for r, _ in snap[4][1]]
+                me = self.parser.me
+                focus = self.focus if self.focus in names else me if me in names else (names[0] if names else me)
+                taken = self.parser.damage_taken(self.scope[1], focus)
         if not snap:
             self.title.config(text='Waiting for a fight…')
             return
         title, sub, tiles, chart, (dur, abilities), loot, defense = snap
+        self.set_crumbs()
         self.title.config(text=title)
         self.subtitle.config(text=sub)
         for key, (value, small) in tiles.items():
             if key in self.tiles:
                 self.tiles[key][1].config(text=value)
                 self.tiles[key][2].config(text=small)
-        self.chart.set(*chart)
+        self.timeline.set(*chart)
+        self.fill_charts(abilities, focus, taken)
         self.breakdown.fill(dur, abilities)
         tv = self.defense
         tv.delete(*tv.get_children())
@@ -549,6 +879,156 @@ class App:
         self.loot.delete('1.0', 'end')
         self.loot.insert('end', '\n'.join(f'{fmt_t(t)}  {item}  —  {corpse}' for t, item, corpse in loot)
                          or 'No loot.')
+        self.refresh_review()
+
+    def fill_charts(self, abilities, focus, taken):
+        """The Overview's three bar charts: players, the focused player's abilities, damage they took by mob."""
+        me, icon = self.parser.me, (lambda ab: self.icons.get(ab) if self.icons else '')
+        self.player_chart.set(
+            [(n, n, dmg, f'{short(dmg)}  {pct:.0f}%',
+              [n, f'{dmg:,} damage  ·  {dps:,.0f} dps', f'{pct:.0f}% of the group', f'healing {heal:,}  ·  taken {tk:,}'],
+              YOU if n == me else None, '') for (n, dmg, dps, pct, heal, tk), _ in abilities if dmg],
+            'Damage by player', 'click to focus', sel=focus)
+        own = next(((r, abl) for r, abl in abilities if r[0] == focus), None)
+        total = own[0][1] if own else 0
+        rows = [(ab, ab, t, f'{short(t)}  {100 * t / total:.0f}%' if total else short(t),
+                 [ab, f'{t:,} damage  ·  {hits:,} hits', f'avg {avg:,.0f}  ·  max {mx:,}  ·  crit {crit:.0f}%']
+                 + ([f'procs on {proc:.1f}% of swings'] if proc is not None else []), None, icon(ab))
+                for ab, t, hits, mx, crit, avg, proc, _ in (own[1] if own else []) if not ab.startswith('Heal: ') and t]
+        self.ability_chart.set(rows, f'Top abilities  ·  {focus}', 'click for the table', empty='No damage done')
+        self.taken_chart.set(
+            [(mob, mob, dmg, short(dmg),
+              [mob, f'{dmg:,} damage to {focus}', f'{hits:,} hits  ·  max {mx:,}',
+               f'{avoided:,} of {hits + avoided:,} swings avoided' if hits + avoided else 'no melee',
+               f'top attack: {attacks[0][0]}' if attacks else ''], None, '')
+             for mob, dmg, hits, mx, avoided, attacks in taken if dmg],
+            f'Damage taken  ·  {focus}', 'click to review the mob', empty='No damage taken')
+
+    def set_crumbs(self):
+        """Breadcrumb above the title: where this view sits, each level clickable."""
+        p, v = self.parser, self.view
+        sess = lambda i: ('Session ' + fmt_t(p.sessions[i].start, '%a %b %d %H:%M'), f's{i}')
+        if v[0] == 'live':
+            path = [('Current session', 'cur'), ('Current fight', None)]
+        elif v[0] == 'cur':
+            path = [('All sessions', 'all'), ('Current session', None)]
+        elif v[0] == 'all':
+            path = [('All sessions', None)]
+        elif v[0] == 's':
+            path = [('All sessions', 'all'), (sess(v[1])[0], None)]
+        else:
+            f = p.fights[v[1]]
+            path = [('All sessions', 'all'), sess(f.sess), (p.fight_title(f), None)]
+        if path == self._crumbs:
+            return
+        self._crumbs = path
+        for w in self.crumbs.winfo_children():
+            w.destroy()
+        for i, (text, iid) in enumerate(path):
+            if i:
+                ttk.Label(self.crumbs, text='›', style='CrumbHere.TLabel').pack(side='left', padx=6)
+            lab = ttk.Label(self.crumbs, text=text, style='Crumb.TLabel' if iid else 'CrumbHere.TLabel',
+                            cursor='hand2' if iid else '')
+            lab.pack(side='left')
+            if iid:
+                lab.bind('<Button-1>', lambda e, iid=iid: self.drill_to(iid))
+
+    # ---- drill-down from the charts ----
+    def drill_to(self, iid):
+        """Open a sidebar row (a fight 'f3', session 's2', or a pin)."""
+        if iid and self.side.exists(iid):
+            self.side.see(iid)
+            self.side.selection_set(iid)
+
+    def focus_player(self, name):
+        self.focus = name
+        self.refresh()
+
+    def open_ability(self, ab):
+        """Players table, the focused player's row opened at this ability."""
+        bd, tv = self.breakdown, self.breakdown.tv
+        pid = 'a:' + (self.focus or self.parser.me)
+        if not tv.exists(pid):
+            pid = next((i for i in tv.get_children() if tv.exists(f'{i}|{ab}') or i in bd.lazy), pid)
+        self.tabs.select(bd.frame)
+        if tv.exists(pid):
+            tv.item(pid, open=True)
+            bd._opened(pid)
+            aid = f'{pid}|{ab}'
+            if tv.exists(aid):
+                tv.selection_set(aid)
+                tv.focus(aid)
+                tv.see(aid)
+
+    def open_mob(self, mob):
+        """Player review for the focused player, only against this mob, on its damage-taken tab."""
+        self.tabs.select(self.review.frame)
+        self.review.player.set(self.focus or self.parser.me)
+        self.review.mob.set(mob)
+        self.refresh_review()
+        self.review.pages.select(1)
+
+    def tab_changed(self):
+        """Player review has its own stats: hide the dashboard tiles while it is shown."""
+        self.page.set(self.tabs.index('current'))   # keep the top tab row in step (charts switch pages too)
+        if self.tabs.select() == str(self.review.frame):
+            self.tile_row.pack_forget()
+        elif not self.tile_row.winfo_ismapped():
+            self.tile_row.pack(fill='x', before=self.tabs)
+        self.refresh_review()
+
+    def refresh_review(self):
+        """Fill the Player review tab, only while it is the tab shown."""
+        if not self.parser or not self.scope or self.tabs.select() != str(self.review.frame):
+            return
+        player, mob = self.review.choice()
+        with self.lock:
+            d = self.review_data(player, mob)
+        self.review.fill(d)
+
+    def review_data(self, player, mob):
+        """What PlayerReview shows for `player` (default: you), against `mob` or every mob. Call under the lock."""
+        p = self.parser
+        fights, whole, is_fight = self.scope
+        players = [r[0] for r in p.fight_table(whole)]
+        mobs = p.enemies(whole)
+        if mob not in mobs:
+            mob = None
+        f = p.only_mob(fights, mob) if mob else whole
+        player = player if player in players else p.me if p.me in players else (players[0] if players else p.me)
+        rows = {r[0]: r for r in p.fight_table(f)}
+        r = rows.get(player, (player, 0, 0, 0, 0, 0))
+        dur = f.duration
+        abilities = [a for a in p.fight_abilities(f, player) if not a[0].startswith('Heal: ')]
+        top = max(((a[3], a[0]) for a in abilities), default=None)
+        heal_done, heal_got = p.healing_detail(f, player)
+        # the game credits your lifetaps / drains to the mob they hit ('a revenant healed you ... by Leech Touch')
+        heal_got = [(n if p.is_friendly(n) else f'{n}  (your lifetap / drain on it)', *rest) for n, *rest in heal_got]
+        inc, out = p.avoidance(f, player), p.avoidance(f, player, False)
+        taken = p.damage_taken(f, player)
+        n_fights = len(fights) if not mob else sum(1 for x in fights if any(mob in k[:2] for k in x.edges))
+        where = {'live': 'current fight', 'cur': 'current session', 'all': 'all sessions',
+                 's': 'selected session', 'f': 'selected fight'}[self.view[0]]
+        avoid = self.avoid_tile(inc)
+        stats = {
+            'dmg': (short(r[1]), plural(sum(a[2] for a in abilities), 'hit')),
+            'dps': (f'{r[2]:,.0f}', 'over combat time'),
+            'share': (f'{r[3]:.0f}%', 'of group damage' + (' on this mob' if mob else '')),
+            'top': (f'{top[0]:,}' if top else '—', top[1] if top else ''),
+            'heal': (short(r[4]), f'{r[4] / dur:,.0f} hps · got {short(sum(x[1] for x in heal_got))}'
+                     + (' · whole fights' if mob else '')),
+            'taken': (short(r[5]), f'from {plural(len(taken), "mob")}'),
+            'tps': (f'{r[5] / dur:,.0f}', 'damage taken per second'),
+            'avoid': (avoid[0], f'{inc["swings"]:,} swings at {player}' if inc['swings'] else avoid[1]),
+            'hit': (f'{100 * out["hits"] / out["swings"]:.0f}%' if out['swings'] else '—',
+                    f'{out["swings"]:,} swings · {out["miss"]:,} missed' if out['swings'] else 'no melee'),
+            'time': (fmt_dur(dur), plural(n_fights, 'fight')),
+        }
+        return {'players': players, 'me': p.me, 'mobs': mobs, 'dur': dur, 'stats': stats,
+                'scope': f'Scope: {where}' + (f'  ·  only {mob}' if mob else '') + '   (pick a fight or session in the sidebar)',
+                'done': [(r, abilities)] if r[1] else [], 'taken': taken, 'player': player, 'inc': inc, 'out': out,
+                'heal_done': heal_done, 'heal_got': heal_got,
+                'setups': p.by_setup(fights, player) if player == p.me else [], 'blade': p.spellblade_spells(fights)}
 
     def overlay_data(self):
         """Live-fight data for the overlay. Call under the lock."""
@@ -564,7 +1044,7 @@ class App:
         info = {
             'top_mob': p.top_hit(f, f.target), 'top_fight': p.top_hit(f), 'top_session': p.top_hit(sm),
             'heal': (mine, heal, heal / dur),
-            'procs': p.procs(f, p.me)[:4],
+            'procs': p.procs(f, p.me),
             'xp': (f.xp, s.xp, s.xp / hours if hours >= 0.1 else None),
             'defense': p.avoidance(f, p.me),
         }
@@ -591,7 +1071,10 @@ class App:
                           bool(s.fights) or i == last) for i, s in enumerate(p.sessions[first:], first)]
                 ov = self.overlay and self.overlay_data()
                 ep = self.epic and self.epic_data()
-                lines, is_live = p.lines, p.live
+                lines, is_live, stance, invoke = p.lines, p.live, p.stance, p.invocation
+                key = (len(p.fights), p.fight and p.fight.end)   # gem 1 from this session's Spellblade procs
+                if key != getattr(self, '_gem_key', None) and p.sessions:
+                    self._gem_key, self._gem = key, p.current_gem1(p.session_fights(len(p.sessions) - 1))
             for i, when, length, kills, keep in new_s:   # login blips with no fights stay hidden
                 iid = f's{i}'
                 if not keep:
@@ -600,7 +1083,7 @@ class App:
                 elif self.side.exists(iid):
                     self.side.item(iid, values=(length, kills))
                 else:
-                    self.side.insert('', 2, iid=iid, text=when, values=(length, kills), tags=('session',))
+                    self.side.insert('', 3, iid=iid, text=when, values=(length, kills), tags=('session',))
             self.n_sess = first + len(new_s)
             for i, si, when, length, mobs, title in new_f:
                 self.side.insert(f's{si}', 0, iid=f'f{i}', text=f'{when}  {title}', values=(length, mobs))
@@ -614,18 +1097,26 @@ class App:
             qd = {'char': os.path.basename(self.path)[6:-4], 'classes': [epic.CLASSES[a] for a in p.classes if a in epic.CLASSES]}
             self.exports.refresh()
             qd['exports'] = (self.exports.ach_mtime, self.exports.fac_mtime)   # redraw the overlay when they change
-            self.quest_tab.set_char(qd['char'], qd['classes'], self.exports)
+            counts, names = self.bag_counts()
+            stamp = (self.inventory.mtime, sum(counts.values()), len(counts))
+            if stamp != getattr(self, '_bag_stamp', None):
+                self._bag_stamp, self.bag = stamp, quests.bags(counts, names)
+                self.progress.mark_held(qd['char'], self.bag)
+            qd['bag'] = stamp
+            self.quest_tab.set_char(qd['char'], qd['classes'], self.exports, self.bag, counts, stamp)
             if self.quest_ov:
-                self.quest_ov.exports = self.exports
+                self.quest_ov.exports, self.quest_ov.bag = self.exports, self.bag
                 self.quest_ov.update(qd)
             if self.view[0] in ('live', 'cur') or not hasattr(self, '_shown'):
                 self.refresh()
                 self._shown = True
-            mode = 'LIVE — watching for new lines' if is_live else 'loading…'
-            errs = f'  ·  ⚠ {applog.errors.count} error(s), see Logs' if applog.errors.count else ''
-            self.status.config(text=f'{os.path.basename(self.path)}  ·  {p.me}  ·  {lines:,} lines  ·  '
-                                    f'{self.n_fights:,} fights  ·  {mode}{errs}',
-                               foreground='#e06c5a' if errs else DIM)
+            self.status.config(text=f'{p.me}  ·  {os.path.basename(self.path)}  ·  {lines:,} lines  ·  '
+                                    f'{self.n_fights:,} fights  ·  {len(p.sessions):,} sessions'
+                                    + (f'  ·  stance {stance or "?"}  ·  invocation {invoke or "?"}' if stance or invoke else '')
+                                    + (f'  ·  gem 1 {self._gem}' if getattr(self, '_gem', None) else ''))
+            self.live.config(text='●  Live' if is_live else 'Loading log…', foreground='#4fbf6a' if is_live else DIM)
+            n = applog.errors.count
+            self.errs.config(text=f'⚠ {n} error{"s" * (n != 1)} · open app logs' if n else '')
 
 
 def default_log():

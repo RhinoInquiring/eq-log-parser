@@ -13,19 +13,46 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
 
 ## Features
 
-- **Dashboard**: current fight or session, stat tiles (right-click to pick), DPS chart,
-  sidebar of every session and fight in the log.
+- **Dashboard**: current fight, current session or all sessions, stat tiles (right-click to
+  pick), sidebar of every session and fight in the log, and a breadcrumb back up from a fight
+  to its session and all sessions. The **Overview** tab charts it, and every chart drills down
+  (hover any bar for its numbers):
+  - **Timeline**: your DPS stacked under the rest of the group's, over the fight in 5 s steps,
+    per fight in a session or per session overall. Click a bar to open that fight or session.
+  - **Damage by player**: click a player to focus the next two charts on them.
+  - **Top abilities** of the focused player: click one to open it in the Players table.
+  - **Damage taken** by the focused player, per mob: click a mob to open Player review on it.
 - **Players tab**: damage, DPS, hits, max, crit %, proc %, healing and damage taken per
   player/pet, drilling down to each skill and each target. Spell and melee icons come from
   the game files.
 - **Defense tab**: hit / miss / dodge / parry / block / riposte / rune-absorb rates for
   attacks on your group and your group's attacks on mobs.
 - **Loot tab**: items and coin looted in the session.
+- **Player review tab**: one player's damage, DPS, share, top hit, melee hit %, damage taken,
+  avoidance and healing for whatever the sidebar selects (a fight, a session or all sessions).
+  Pick a mob to see only what happened between that player and that mob. Four tabs:
+  **Damage done** (skills → targets), **Damage taken & defense** (melee outcomes both ways,
+  then damage taken from each mob by attack, with how often its swings were avoided) and
+  **Healing** (done: spell → target; received: healer → spell). The game credits your
+  lifetaps to the mob they hit, so those mobs show up as healers, labelled as such.
+  **Stance & invocation** compares your DPS, damage taken per second and avoidance per stance →
+  invocation, from the game's `You assume a … stance` / `You begin reciting the … invocation`
+  lines. Your current stance and invocation are in the status bar and in each fight's summary.
+  It also counts procs per melee hit: **Spellblade %** = hits of a spell you nuke with that no cast
+  of yours led to (a cast lands 0-3 s after `You begin casting`), and only for spells that stop
+  proccing when Spellblade is off; **weapon procs %** = every other spell proc. Compare stances
+  with the same gem-1 spell. The log never names gem 1, so it is read from the Spellblade procs
+  (the spell that procs without a cast) and carried forward to later fights in the session; the
+  table splits Spellblade by it (`Spellblade · Drain Spirit X`), and the status bar and each
+  fight's summary show it. Open a stance → invocation row for every spell that hit with no cast
+  of yours (Spirit Tap, Puma Maw, Vampiric Embrace...) and its procs per 100 melee hits. The
+  magic half of a melee ability (Reave's Reaving Strike, Smite's Smiting Strike) is not a proc:
+  it lands with almost every hit of that skill, so it is left out.
 - **Overlay**: always-on-top meter over the game window (run EQ windowed or borderless).
   Damage or healing bars, then cards for top hit (mob / fight / session), healing,
   defense, procs (this fight) and XP. Right-click it for style, bars, height, opacity,
   click-through and which cards to show. Drag to move, corner to resize.
-  **Customize overlay…** picks the sections, their order, a vertical or horizontal layout,
+  **Overlays → Customize DPS meter…** picks the sections, their order, a vertical or horizontal layout,
   and whether cards sit across in a row or down as a list.
 - **Epic tracker**: a second overlay listing the Epic 1.0 quest items for the zone you are in,
   your classes first (read from `/who`), with a ✓ on items you have. "Have" comes from the
@@ -39,7 +66,15 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   (`/outputfile achievements` and `/outputfile faction` in game) each quest also shows its
   achievement (done quests turn green) and the faction standing it needs, checked against yours. Walkthroughs come from the
   [EQ Legends wiki](https://eqlwiki.com/Crusader%27s_Tests) quest pages;
-  `tools/build_quests.py` rebuilds them.
+  `tools/build_quests.py` rebuilds them. Quests that make an item an epic needs (the Paladin
+  epic's Ghoulbane, SoulFire and Fiery Avenger) are listed under that epic.
+- **Epic items and waypoints**: epic steps that hand you an item you already hold (inventory
+  export + loot since) check themselves off once; uncheck one and it stays unchecked. Each
+  epic has an **Items** tab with how many you hold against how many you need. Items another
+  epic also needs show in orange, with that epic and the combined count. Steps wrap to fit and
+  show the icons of the items they hand you (items are listed with icons too). Steps and items show a
+  `/way` waypoint from the wiki (mob locations, ground spawns, coordinates in the step);
+  click its waypoint button to copy it (the step is not checked off), or right-click the quest tracker. `tools/build_locs.py` rebuilds them.
 - **Fights** hold several mobs: one ends 10 s after the last mob dies (30 s of quiet if
   nothing dies). **Sessions** end after 30 min idle or a new login.
 - **Live**: follows the log while you play, updating every second.
@@ -63,7 +98,7 @@ Windows SmartScreen may warn on first run because the exe is unsigned: **More in
 
 - Settings: `%USERPROFILE%\.eq-log-parser.json` (overlay layout, tiles; add
   `"log_level": "DEBUG"` for more detail)
-- App log (**Logs** button): `%LOCALAPPDATA%\EQ Log Parser\logs\app.log` for the exe,
-  `logs\app.log` from source. The status bar turns red when errors occur.
+- App log (**App logs** button): `%LOCALAPPDATA%\EQ Log Parser\logs\app.log` for the exe,
+  `logs\app.log` from source. The status bar at the bottom shows an error count when errors occur; click it to open the folder.
 
 Self-test: `py -3.13 eqlog.py` (prints `ok`).

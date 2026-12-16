@@ -6,6 +6,7 @@ from datetime import datetime
 FIGHT_GAP = 10       # out-of-combat countdown: fight ends 10 s after the last mob dies with no new damage
 FIGHT_TIMEOUT = 30   # no kill since the last damage (mob fled, you ran): end after this much quiet
 SESSION_GAP = 1800   # seconds without any log line that ends a session
+CAST_LAND = 4        # your spell hit within this many s of beginning to cast it is that cast (they land in 0-3 s)
 STEP = 5             # seconds per point in the DPS-over-time series
 
 MONTHS = {m: i for i, m in enumerate(
@@ -45,6 +46,8 @@ RE_COINS = re.compile(r'(\d+) (platinum|gold|silver|copper)')
 COPPER = {'platinum': 1000, 'gold': 100, 'silver': 10, 'copper': 1}
 RE_LOOT = re.compile(r"^--You have looted (?:an? |\d+ )?(.+?) from (.+?)'s corpse\.--$")
 RE_WHO = re.compile(r'^\[\d+ ([A-Z]{3}(?:/[A-Z]{3})*)\] (\S+) ')   # /who: '[55 SHD/MNK/SHM] Name (Race) ...'
+RE_STANCE = re.compile(r'^You assume an? (.+?) stance\.$')
+RE_INVOKE = re.compile(r'^You begin reciting the (.+?) invocation\.$')   # no 'done' line: this is the switch
 RE_ZONE = re.compile(r'^You have entered (?!an area)(.+?)\.$')
 
 YOU = {'You', 'YOU', 'you', 'yourself', 'Yourself', 'YOUR', 'Your', 'your'}
@@ -58,7 +61,7 @@ def player_from_path(path):
 
 class Fight:
     __slots__ = ('start', 'end', 'last_dmg', 'last_kill', 'edges', 'heals', 'kills', 'target', 'xp',
-                 'misses', 'avoid', 'series', 'sess', 'active')
+                 'misses', 'avoid', 'series', 'sess', 'active', 'stances', 'invokes', 'uncast', 'me_series')
 
     def __init__(self, t):
         self.start = self.end = self.last_dmg = t
@@ -70,9 +73,12 @@ class Fight:
         self.misses = {}      # src -> melee swings that missed / were avoided
         self.avoid = {}       # (attacker, defender, outcome) -> count; outcome in AVOID or 'other'
         self.series = {}      # STEP-second bucket -> friendly damage
+        self.me_series = {}   # STEP-second bucket -> your own damage (no pets)
         self.kills = []
         self.sess = -1        # index into Parser.sessions
         self.active = None    # combined combat seconds, for a merged session view
+        self.stances, self.invokes = [], []   # your stance / invocation, in order, while this fight ran
+        self.uncast = {}      # spell -> your hits with it that no cast of yours led to (procs)
 
     @property
     def duration(self):
@@ -97,6 +103,10 @@ def merge(fights):
         m.active += f.duration
         m.end, m.xp, m.target = max(m.end, f.end), m.xp + f.xp, f.target
         m.kills += f.kills
+        m.stances += [x for x in f.stances if x not in m.stances]
+        m.invokes += [x for x in f.invokes if x not in m.invokes]
+        for k, n in f.uncast.items():
+            m.uncast[k] = m.uncast.get(k, 0) + n
         for k, e in f.edges.items():
             g = m.edges.get(k)
             if g is None:
@@ -135,6 +145,11 @@ class Parser:
         self.live = False        # set by the reader once it reaches end of file
         self.last_t = 0
         self.classes = []        # e.g. ['SHD', 'MNK', 'SHM'] from the player's latest /who line
+        self.stance = self.invocation = None   # yours, from the latest switch; None until the log shows one
+        self._pending = {}       # spell -> when you began casting it, until it lands or is interrupted
+        self.spell_hits = {}     # spell -> [your hits, hits that landed as a cast of yours]
+        self._skill_t, self.skill_hits = {}, {}   # your melee skill -> last hit time / how many hits
+        self.with_skill = {}     # (spell, skill) -> uncast hits of spell in the same second as a hit of skill
         self._ts, self._t = None, 0
 
     # ponytail: "friendly" = you or any single-word name (players + pets); a single-word
@@ -178,8 +193,15 @@ class Parser:
             return
         if ' damage' in msg:
             if ' hit ' in msg and (m := RE_SPELL.match(msg)):
-                return self._dmg(t, m[1], m[2], m[4], int(m[3]), m[5])
+                self._dmg(t, m[1], m[2], m[4], int(m[3]), m[5])
+                if m[1] == 'You':
+                    self._my_spell(t, m[4])
+                return
             if 'of damage.' in msg and (m := RE_MELEE.match(msg)):
+                if m[1] == 'You':
+                    sk = VERBS[m[2]]
+                    self._skill_t[sk] = t
+                    self.skill_hits[sk] = self.skill_hits.get(sk, 0) + 1
                 return self._dmg(t, m[1], m[3], VERBS[m[2]], int(m[4]), m[5])
             if 'taken ' in msg and (m := RE_DOT.match(msg)):
                 if m[3]:
@@ -196,6 +218,10 @@ class Parser:
         elif ' casting ' in msg:
             if m := RE_CAST.match(msg):
                 self.casts.add((self._norm(m[1]), m[2]))
+                if m[1] == 'You':
+                    self._pending[m[2]] = t
+        elif msg.endswith(' spell is interrupted.') and msg.startswith('Your '):
+            self._pending.pop(msg[5:-22], None)
         elif ' healed ' in msg:
             if m := RE_HEAL.match(msg):
                 f = self.fight
@@ -227,6 +253,14 @@ class Parser:
         elif msg.startswith('--You have looted'):
             if m := RE_LOOT.match(msg):
                 s.loot.append((t, m[1], m[2]))
+        elif msg.startswith('You assume a'):
+            if m := RE_STANCE.match(msg):
+                self.stance = m[1].capitalize()
+                self._setup('stances', self.stance, t)
+        elif msg.startswith('You begin reciting'):
+            if m := RE_INVOKE.match(msg):
+                self.invocation = m[1].capitalize()
+                self._setup('invokes', self.invocation, t)
         elif msg.startswith('You have entered '):
             if (m := RE_ZONE.match(msg)) and (not s.zones or s.zones[-1] != m[1]):
                 s.zones.append(m[1])
@@ -238,11 +272,15 @@ class Parser:
             self._close_fight()
             f = self.fight = Fight(t)
             f.sess = len(self.sessions) - 1
+            f.stances = [self.stance] if self.stance else []
+            f.invokes = [self.invocation] if self.invocation else []
         f.end = f.last_dmg = t
         if self.is_friendly(src) and not self.is_friendly(tgt):
             f.target = tgt
             k = int(t - f.start) // STEP
             f.series[k] = f.series.get(k, 0) + n
+            if src == self.me:
+                f.me_series[k] = f.me_series.get(k, 0) + n
         crit = 1 if mod and 'Critical' in mod else 0
         e = f.edges.get((src, tgt, ability))
         if e is None:
@@ -251,6 +289,54 @@ class Parser:
             e[0] += n; e[1] += 1; e[3] += crit
             if n > e[2]:
                 e[2] = n
+
+    def _my_spell(self, t, spell):
+        """Your spell hit: a cast of yours if you began casting it in the last CAST_LAND s, else a proc."""
+        h = self.spell_hits.setdefault(spell, [0, 0])
+        h[0] += 1
+        if t - self._pending.pop(spell, -1e9) <= CAST_LAND:
+            h[1] += 1
+        else:
+            u = self.fight.uncast
+            u[spell] = u.get(spell, 0) + 1
+            for sk, ts in self._skill_t.items():
+                if ts == t:
+                    self.with_skill[(spell, sk)] = self.with_skill.get((spell, sk), 0) + 1
+
+    def ability_spells(self):
+        """Spells that are part of one of your melee abilities, not procs: the magic half of Reave (Reaving Strike)
+        lands in the same second as almost every reave (90%+ of its hits), about as often as you reave (80%+).
+        A proc off your auto-attack lands with it too, but on only a few of its hits."""
+        out = set()
+        for (sp, sk), n in self.with_skill.items():
+            uncast = self.spell_hits[sp][0] - self.spell_hits[sp][1]
+            if n >= 0.9 * uncast and n >= 0.8 * self.skill_hits.get(sk, 0) and n >= 5:
+                out.add(sp)
+        return out
+
+    def spellblade_spells(self, fights):
+        """Spells whose uncast hits are Spellblade procs: ones you nuke with (at least 10% of their hits land as
+        your casts) that proc far less (under a fifth as often per melee hit) when Spellblade is not your
+        invocation. A buff that procs on hits (Vampiric Embrace) or a spell that also procs from a weapon / AA
+        (Spirit Tap) stays a weapon / buff proc. Judged within `fights`: your gem-1 spell changes over time."""
+        procs, hits = {}, [0, 0]   # spell -> [uncast hits with Spellblade on, off]; your melee hits on, off
+        for f in fights:
+            if not f.invokes:
+                continue
+            i = 0 if f.invokes == ['Spellblade'] else 1 if 'Spellblade' not in f.invokes else None
+            if i is None:
+                continue
+            hits[i] += sum(e[1] for (s, _, a), e in f.edges.items() if s == self.me and a in MELEE)
+            for sp, n in f.uncast.items():
+                procs.setdefault(sp, [0, 0])[i] += n
+        rate = lambda sp, i: procs.get(sp, [0, 0])[i] / max(1, hits[i])
+        return {sp for sp, (n, cast) in self.spell_hits.items() if cast >= 0.1 * n and rate(sp, 1) < 0.2 * rate(sp, 0)}
+
+    def _setup(self, attr, value, t):
+        """A stance / invocation switch during the open fight is added to it."""
+        f = self.fight
+        if f and not f.over(t) and value not in getattr(f, attr):
+            getattr(f, attr).append(value)
 
     def _kill(self, t, victim, killer):
         if not self.is_friendly(killer):
@@ -297,42 +383,81 @@ class Parser:
                       key=lambda x: (-x[1], -x[4]))
 
     def is_proc(self, name, ability):
-        """A non-melee damage ability `name` never cast is a proc (weapon, buff or AA)."""
-        return ability not in MELEE and (name, ability) not in self.casts
+        """A non-melee damage ability `name` never cast is a proc (weapon, buff or AA), unless it is the spell half
+        of one of your melee abilities (Reaving Strike from Reave)."""
+        return (ability not in MELEE and (name, ability) not in self.casts
+                and not (name == self.me and ability in self.ability_spells()))
+
+    def _fr(self):
+        """is_friendly, memoized for one pass over a fight's edges."""
+        memo, fr = {}, self.is_friendly
+        return lambda n: memo[n] if n in memo else memo.setdefault(n, fr(n))
 
     def swings(self, f, name):
         return f.misses.get(name, 0) + sum(e[1] for (s, _, a), e in f.edges.items()
                                            if s == name and a in MELEE)
 
+    def all_abilities(self, f):
+        """{name: fight_abilities(f, name)} for every friendly, in one pass over the fight."""
+        fr = self._fr()
+        agg, by_tgt, melee = {}, {}, {}
+        for (s, t, a), e in f.edges.items():
+            if fr(s) and not fr(t):
+                g = agg.setdefault(s, {}).setdefault(a, [0, 0, 0, 0])
+                g[0] += e[0]; g[1] += e[1]; g[3] += e[3]
+                if e[2] > g[2]:
+                    g[2] = e[2]
+                by_tgt.setdefault((s, a), []).append((t, e[0], e[1], e[2]))
+                if a in MELEE:
+                    melee[s] = melee.get(s, 0) + e[1]
+        heals = {}
+        for (s, _, sp), h in f.heals.items():
+            g = heals.setdefault(s, {}).setdefault(sp, [0, 0])
+            g[0] += h[0]; g[1] += h[1]
+        out = {}
+        for name in agg.keys() | heals.keys():
+            sw = f.misses.get(name, 0) + melee.get(name, 0)
+            rows = sorted(((a, g[0], g[1], g[2], 100 * g[3] / g[1], g[0] / g[1],
+                            100 * g[1] / sw if sw and self.is_proc(name, a) else None,
+                            sorted(by_tgt[(name, a)], key=lambda x: -x[1])) for a, g in agg.get(name, {}).items()),
+                          key=lambda x: -x[1])
+            rows += sorted((('Heal: ' + sp, g[0], g[1], 0, 0, g[0] / g[1], None, [])
+                            for sp, g in heals.get(name, {}).items()), key=lambda x: -x[1])
+            out[name] = rows
+        return out
+
     def fight_abilities(self, f, name):
         """[(ability, total, hits, max, crit_pct, avg, proc_pct|None, [(target, total, hits, max)])]
         that `name` used on enemies, then heals as ('Heal: spell', total, casts, 0, 0, avg, None, [])."""
-        fr = self.is_friendly
-        agg, by_tgt = {}, {}
-        for (s, t, a), e in f.edges.items():
-            if s == name and not fr(t):
-                g = agg.setdefault(a, [0, 0, 0, 0])
-                g[0] += e[0]; g[1] += e[1]; g[3] += e[3]
-                g[2] = max(g[2], e[2])
-                by_tgt.setdefault(a, []).append((t, e[0], e[1], e[2]))
-        sw = self.swings(f, name)
-        out = sorted(((a, g[0], g[1], g[2], 100 * g[3] / g[1], g[0] / g[1],
-                       100 * g[1] / sw if sw and self.is_proc(name, a) else None,
-                       sorted(by_tgt[a], key=lambda x: -x[1])) for a, g in agg.items()),
-                     key=lambda x: -x[1])
-        heals = {}
-        for (s, _, sp), h in f.heals.items():
-            if s == name:
-                g = heals.setdefault(sp, [0, 0])
-                g[0] += h[0]; g[1] += h[1]
-        out += sorted((('Heal: ' + sp, g[0], g[1], 0, 0, g[0] / g[1], None, []) for sp, g in heals.items()),
-                      key=lambda x: -x[1])
-        return out
+        return self.all_abilities(f).get(name, [])
 
     def procs(self, f, name):
         """[(ability, proc_pct)] for `name`, most frequent first."""
         return [(a[0], a[6]) for a in sorted(self.fight_abilities(f, name), key=lambda a: -a[2])
                 if a[6] is not None]
+
+    def all_avoidance(self, f):
+        """{name: (incoming, outgoing)} avoidance counts (see avoidance) for every friendly, in one pass."""
+        fr = self._fr()
+        blank = lambda: dict.fromkeys(('swings', 'hits', *AVOID, 'other'), 0)
+        out = {}
+        for (s, t, a), e in f.edges.items():
+            if a in MELEE:
+                fs, ft = fr(s), fr(t)
+                if ft and not fs:
+                    out.setdefault(t, (blank(), blank()))[0]['hits'] += e[1]
+                elif fs and not ft:
+                    out.setdefault(s, (blank(), blank()))[1]['hits'] += e[1]
+        for (s, t, k), n in f.avoid.items():
+            fs, ft = fr(s), fr(t)
+            if ft and not fs:
+                out.setdefault(t, (blank(), blank()))[0][k] += n
+            elif fs and not ft:
+                out.setdefault(s, (blank(), blank()))[1][k] += n
+        for pair in out.values():
+            for d in pair:
+                d['swings'] = d['hits'] + sum(d[k] for k in (*AVOID, 'other'))
+        return out
 
     def avoidance(self, f, name, incoming=True):
         """Enemy melee at `name` (incoming) or `name`'s melee at enemies (outgoing):
@@ -347,6 +472,125 @@ class Parser:
                 out[k] += n
         out['swings'] = out['hits'] + sum(out[k] for k in (*AVOID, 'other'))
         return out
+
+    def healing_detail(self, f, name):
+        """(healing `name` did: [(spell, total, casts, [(target, total, casts)])],
+        healing `name` got: [(healer, total, casts, [(spell, total, casts)])]), biggest first."""
+        done, got = {}, {}
+        for (s, t, sp), h in f.heals.items():
+            for side, who, key in ((done, s, (sp, t)), (got, t, (s, sp))):
+                if who == name:
+                    g = side.setdefault(key[0], [0, 0, {}])
+                    g[0] += h[0]; g[1] += h[1]
+                    b = g[2].setdefault(key[1], [0, 0])
+                    b[0] += h[0]; b[1] += h[1]
+        order = lambda d: sorted(((k, g[0], g[1], sorted(((x, *v) for x, v in g[2].items()), key=lambda r: -r[1]))
+                                  for k, g in d.items()), key=lambda r: -r[1])
+        return order(done), order(got)
+
+    def damage_taken(self, f, name):
+        """Damage enemies did to `name`: [(mob, total, hits, max, avoided, [(ability, total, hits, max)])],
+        most damage first. avoided = that mob's melee swings at `name` that missed / were avoided."""
+        fr = self.is_friendly
+        agg = {}
+        for (s, t, a), e in f.edges.items():
+            if t == name and not fr(s):
+                g = agg.setdefault(s or '(unknown source)', [0, 0, 0, 0, {}])
+                g[0] += e[0]; g[1] += e[1]; g[2] = max(g[2], e[2])
+                b = g[4].setdefault(a, [0, 0, 0])
+                b[0] += e[0]; b[1] += e[1]; b[2] = max(b[2], e[2])
+        for (s, t, _), n in f.avoid.items():
+            if t == name and not fr(s):
+                agg.setdefault(s, [0, 0, 0, 0, {}])[3] += n
+        return sorted(((m, g[0], g[1], g[2], g[3], sorted(((a, *b) for a, b in g[4].items()), key=lambda x: -x[1]))
+                       for m, g in agg.items()), key=lambda x: (-x[1], -x[4]))
+
+    def enemies(self, f):
+        """Enemy names in a fight, most damage dealt to them first."""
+        fr = self.is_friendly
+        dmg = {}
+        for (s, t, _), e in f.edges.items():
+            if fr(s) and not fr(t):
+                dmg[t] = dmg.get(t, 0) + e[0]
+            elif fr(t) and s and not fr(s):
+                dmg.setdefault(s, 0)
+        return sorted(dmg, key=lambda m: -dmg[m])
+
+    def only_mob(self, fights, mob):
+        """Fights `mob` was in, merged and cut down to what happened between it and friendlies. Healing is
+        kept whole (it can't be tied to one mob); time is the length of those fights."""
+        m = merge([f for f in fights if any(mob in k[:2] for k in f.edges)])
+        m.edges = {k: e for k, e in m.edges.items() if mob in k[:2]}
+        m.avoid = {k: n for k, n in m.avoid.items() if mob in k[:2]}
+        m.misses = {}
+        for (s, _, _), n in m.avoid.items():
+            m.misses[s] = m.misses.get(s, 0) + n
+        m.kills = [k for k in m.kills if k == mob]
+        m.target = mob
+        return m
+
+    @staticmethod
+    def gem1(f, blade):
+        """The spell in your gem 1 during fight f: the Spellblade spell (of `blade`) that procced most in it.
+        None if Spellblade was not on or nothing procced (gem 1 may hold a spell that does no damage)."""
+        if 'Spellblade' not in f.invokes:
+            return None
+        procs = [(n, sp) for sp, n in f.uncast.items() if sp in blade]
+        return max(procs)[1] if procs else None
+
+    def gems1(self, fights, blade=None):
+        """Gem 1 for each of `fights` (in order): what its procs show, else the last one seen earlier in the same
+        session (a Spellblade fight can roll no proc). None until a session's first Spellblade proc."""
+        blade = self.spellblade_spells(fights) if blade is None else blade
+        out, last = [], {}
+        for f in fights:
+            g = self.gem1(f, blade) or last.get(f.sess)
+            last[f.sess] = g
+            out.append(g)
+        return out
+
+    def current_gem1(self, fights):
+        """Gem 1 as of the last of `fights` (a session's), or None."""
+        return (self.gems1(fights) or [None])[-1]
+
+    @staticmethod
+    def setup(f):
+        """('Striker', 'Spellblade') for a fight; a switch mid-fight reads 'Striker → Balanced'; '?' = not in the log."""
+        return ' → '.join(f.stances) or '?', ' → '.join(f.invokes) or '?'
+
+    def by_setup(self, fights, name):
+        """`name`'s numbers per (stance, invocation) the fights ran in:
+        [(stance, invocation, fights, seconds, damage, taken, swings at name, avoided,
+          melee hits by name, Spellblade procs, weapon / buff procs, {proc spell: hits})], most combat time first.
+        A fight with a switch in it counts as 'switched mid-fight'. Procs are only known for you. Spellblade is split
+        by the gem-1 spell its procs show: 'Spellblade · Drain Spirit X', or 'Spellblade · no proc seen'."""
+        fr, agg, blade, ability = self._fr(), {}, self.spellblade_spells(fights), self.ability_spells()
+        one = lambda xs: xs[0] if len(xs) == 1 else 'switched mid-fight' if xs else '?'
+        for f, gem in zip(fights, self.gems1(fights, blade)):
+            inv = one(f.invokes)
+            if inv == 'Spellblade':
+                inv += ' · ' + (gem or 'no proc seen')
+            g = agg.setdefault((one(f.stances), inv), [0] * 9 + [{}])
+            g[0] += 1; g[1] += f.duration
+            if name == self.me:
+                for sp, n in f.uncast.items():
+                    if sp in ability:
+                        continue
+                    g[7 if sp in blade else 8] += n
+                    g[9][sp] = g[9].get(sp, 0) + n
+            for (s, t, a), e in f.edges.items():
+                if s == name and not fr(t):
+                    g[2] += e[0]
+                    if a in MELEE:
+                        g[6] += e[1]
+                elif t == name and not fr(s):
+                    g[3] += e[0]
+                    if a in MELEE:
+                        g[4] += e[1]
+            for (s, t, _), n in f.avoid.items():
+                if t == name and not fr(s):
+                    g[4] += n; g[5] += n
+        return sorted(((*k, *g) for k, g in agg.items()), key=lambda x: -x[3])
 
     def top_hit(self, f, target=None):
         """Biggest single friendly hit: (amount, source, ability), optionally on one target name."""
@@ -371,6 +615,16 @@ class Parser:
         """Group DPS per STEP seconds across the fight."""
         n = int(f.duration) // STEP + 1
         return [f.series.get(i, 0) / STEP for i in range(n)]
+
+    def my_series(self, f):
+        """Your own DPS (no pets) per STEP seconds, aligned with dps_series."""
+        n = int(f.duration) // STEP + 1
+        return [f.me_series.get(i, 0) / STEP for i in range(n)]
+
+    def my_damage(self, f):
+        """Your own damage to enemies in f (no pets)."""
+        fr = self._fr()
+        return sum(e[0] for (s, t, _), e in f.edges.items() if s == self.me and not fr(t))
 
     def fight_title(self, f):
         if f.kills:
@@ -444,6 +698,19 @@ if __name__ == '__main__':
     assert p.classes == ['SHD', 'MNK', 'SHM'], p.classes
     m = merge(s.fights)
     assert m.duration == 9 and p.fight_damage(m) == 1193 + 5 and p.top_hit(m)[0] == 482
+    # damage taken per mob, and one mob's slice of a session
+    av = p.all_avoidance(f)
+    assert av['Hero'] == (inc, out_) and av['Galen'][0] == pet
+    assert p.all_abilities(f)['Hero'] == p.fight_abilities(f, 'Hero') == list(ab.values())
+    assert p.healing_detail(f, 'Hero') == ([('Vampiric Embrace', 40, 1, [('Hero', 40, 1)])],
+                                           [('Hero', 40, 1, [('Vampiric Embrace', 40, 1)])])
+    assert p.damage_taken(f, 'Hero') == [('a drolvarg sentry', 12, 1, 12, 2, [('Choking', 12, 1, 12)])]
+    assert p.damage_taken(f, 'Galen')[0][:5] == ('a drolvarg sentry', 68, 1, 68, 1)
+    assert p.enemies(m) == ['a drolvarg sentry', 'a gnoll']
+    g = p.only_mob(s.fights, 'a gnoll')
+    assert p.fight_damage(g) == 5 and g.duration == 1 and not g.avoid and g.kills == []
+    d = p.only_mob(s.fights, 'a drolvarg sentry')
+    assert p.fight_damage(d) == 1193 and d.duration == 8 and d.kills == ['a drolvarg sentry'] and d.misses['Hero'] == 1
 
     # fight boundaries: 15 s lull with a mob alive stays one fight; a mob added 9 s after a kill
     # joins it; 11 s after the last kill starts a new fight.
@@ -462,4 +729,42 @@ if __name__ == '__main__':
     assert p.fights[0].xp == 1.5 and p.sessions[0].xp == 1.5
     assert p.fights[0].mobs == 2 and p.fight.mobs == 1, (p.fights[0].mobs, p.fight.mobs)
     assert len(p.session_fights(0)) == 2
+
+    # stance / invocation: carried into the next fight, a switch mid-fight is added to it
+    p = Parser('Hero')
+    for ln in """\
+[Fri Dec 11 18:00:00 2026] You begin to change your stance.
+[Fri Dec 11 18:00:00 2026] You assume a striker stance.
+[Fri Dec 11 18:00:01 2026] You begin reciting the spellblade invocation.
+[Fri Dec 11 18:00:02 2026] You slash a gnoll for 10 points of damage.
+[Fri Dec 11 18:00:03 2026] A gnoll hits YOU for 4 points of damage.
+[Fri Dec 11 18:00:03 2026] A gnoll tries to hit YOU, but misses!
+[Fri Dec 11 18:00:04 2026] You assume a weapon affinity stance.
+[Fri Dec 11 18:00:05 2026] You slash a gnoll for 10 points of damage.
+[Fri Dec 11 18:00:06 2026] You have slain a gnoll!
+[Fri Dec 11 18:01:00 2026] You slash a kobold for 7 points of damage.
+[Fri Dec 11 18:01:00 2026] You hit a kobold for 50 points of magic damage by Drain Spirit X.
+[Fri Dec 11 18:01:01 2026] You begin casting Drain Spirit X.
+[Fri Dec 11 18:01:03 2026] You hit a kobold for 50 points of magic damage by Drain Spirit X.
+[Fri Dec 11 18:01:04 2026] You begin casting Drain Spirit X.
+[Fri Dec 11 18:01:05 2026] Your Drain Spirit X spell is interrupted.
+[Fri Dec 11 18:01:06 2026] You hit a kobold for 50 points of magic damage by Drain Spirit X.
+[Fri Dec 11 18:01:07 2026] You hit a kobold for 9 points of magic damage by Vampiric Embrace.""".splitlines() + [
+            f'[Fri Dec 11 18:01:{10 + i} 2026] ' + x for i in range(6) for x in (
+                'You reave a kobold for 30 points of damage.', 'You hit a kobold for 40 points of magic damage by Reaving Strike.')]:
+        p.feed(ln)
+    assert p.stance == 'Weapon affinity' and p.invocation == 'Spellblade'
+    assert p.setup(p.fights[0]) == ('Striker → Weapon affinity', 'Spellblade') and p.setup(p.fight) == ('Weapon affinity', 'Spellblade')
+    rows = p.by_setup(p.fights + [p.fight], 'Hero')
+    rows = {r[0]: r for r in rows}
+    assert rows['switched mid-fight'] == ('switched mid-fight', 'Spellblade · no proc seen', 1, 5, 20, 4, 2, 1, 2, 0, 0, {}), rows
+    assert rows['Weapon affinity'] == ('Weapon affinity', 'Spellblade · Drain Spirit X', 1, 16, 586, 0, 0, 0, 7, 2, 1,
+                                       {'Drain Spirit X': 2, 'Vampiric Embrace': 1}), rows   # 2 blade procs, 1 VE proc
+    assert p.current_gem1(p.fights + [p.fight]) == 'Drain Spirit X'
+    assert p.ability_spells() == {'Reaving Strike'}   # Reave's magic half: not a proc
+    assert not p.is_proc(p.me, 'Reaving Strike') and p.is_proc(p.me, 'Vampiric Embrace')   # overlay / Proc % column
+    later = Fight(0); later.sess, later.invokes = p.fight.sess, ['Spellblade']   # no proc: gem 1 carries forward
+    assert p.gems1(p.fights + [p.fight, later]) == [None, 'Drain Spirit X', 'Drain Spirit X']
+    assert p.spell_hits == {'Drain Spirit X': [3, 1], 'Vampiric Embrace': [1, 0], 'Reaving Strike': [6, 0]}
+    assert merge(p.fights + [p.fight]).stances == ['Striker', 'Weapon affinity']
     print('ok')

@@ -51,6 +51,7 @@ def settings(cfg):
         'style': cfg.get('style', 'cards'),            # 'cards' | 'compact'
         'auto': cfg.get('auto', True),                 # fit height to content
         'max_bars': cfg.get('max_bars', 5),
+        'max_procs': cfg.get('max_procs', 4),
         'show': {**DEFAULT_SHOW, **cfg.get('show', {})},
         'order': order + [k for k in SECTIONS if k not in order],
         'layout': cfg.get('layout', 'vertical'),       # 'vertical' (stacked) | 'horizontal' (side by side)
@@ -136,7 +137,8 @@ class Overlay:
         save_cfg(cfg)
 
     def _state(self):
-        return {'bars': self.bars, 'style': self.style, 'auto': self.auto, 'max_bars': self.max_bars, 'show': self.show,
+        return {'bars': self.bars, 'style': self.style, 'auto': self.auto, 'max_bars': self.max_bars,
+                'max_procs': self.max_procs, 'show': self.show,
                 'order': self.order, 'layout': self.layout, 'dirs': self.dirs}
 
     def update(self, data):
@@ -199,6 +201,7 @@ class Overlay:
         radio('Style', 'style', [('cards', 'Cards'), ('compact', 'Compact text')])
         radio('Bars', 'bars', [('damage', 'Damage'), ('healing', 'Healing'), ('off', 'Off')])
         radio('Bars shown', 'max_bars', [(3, '3'), (5, '5'), (8, '8'), (99, 'All')])
+        radio('Procs shown', 'max_procs', [(3, '3'), (4, '4'), (6, '6'), (99, 'All')])
         radio('Layout', 'layout', [('vertical', 'Vertical (stacked)'), ('horizontal', 'Horizontal (side by side)')])
         radio('Height', 'auto', [(True, 'Fit to content'), (False, 'Manual (drag corner)')])
         if self.on_customize:
@@ -388,8 +391,9 @@ class Overlay:
     def _card_procs(self, info, y, w):
         c = self.c
         y = self._label(y, 'PROCS  ·  FIGHT')
-        best = max(p for _, p in info['procs']) or 1
-        for ab, pct in info['procs']:
+        procs = info['procs'][:self.max_procs]
+        best = max(p for _, p in procs) or 1
+        for ab, pct in procs:
             c.create_rectangle(PAD / 2 + 2, y, w - PAD / 2 - 2, y + 20, fill=CARD, outline='')
             tx, img = PAD + 4, self.icon(ab)
             if img:
@@ -423,7 +427,7 @@ class Overlay:
             return [('Defense', '  ·  '.join(f'{lab.lower()} {100 * dfn[k] / dfn["swings"]:.0f}%'
                                              for k, lab in DEF_CELLS) + f'  ({dfn["swings"]:,} swings)')]
         if k == 'procs':
-            return [('Procs', '  ·  '.join(f'{a} {p:.1f}%' for a, p in info['procs']))]
+            return [('Procs', '  ·  '.join(f'{a} {p:.1f}%' for a, p in info['procs'][:self.max_procs]))]
         fight, session, rate = info['xp']
         return [('XP', f'+{fight:.2f}% fight  ·  {session:.1f}% session'
                  + (f'  ·  {rate:.1f}%/hr' if rate is not None else ''))]
@@ -526,6 +530,10 @@ class CustomizeWindow:
                 ttk.Label(opts, text='  show').pack(side='left')
                 combo(opts, s['max_bars'], [(3, '3'), (5, '5'), (8, '8'), (99, 'All')],
                       lambda v: self.put(max_bars=v)).pack(side='left', padx=(4, 0))
+            if k == 'procs':
+                ttk.Label(opts, text='show').pack(side='left')
+                combo(opts, s['max_procs'], [(3, '3'), (4, '4'), (6, '6'), (99, 'All')],
+                      lambda v: self.put(max_procs=v)).pack(side='left', padx=(4, 0))
             if k == 'top':
                 for t, text in TOP_KEYS.items():
                     v = tk.BooleanVar(value=show[t])
@@ -725,6 +733,7 @@ class QuestOverlay(Overlay):
         super().__init__(root, '', on_close)
         self.progress, self.on_change = progress, on_change
         self.exports = None                                 # quests.Exports, set by the app
+        self.bag = {}                                       # quests.bags(): steps whose item is in your bags
         self.mode = self.cfg.get('mode', 'next')          # 'next' | 'full'
         self.auto = self.mode == 'next'
         self.scroll, self.follow = 0, True                  # full mode: pixels scrolled; keep the current step in view
@@ -817,6 +826,11 @@ class QuestOverlay(Overlay):
                 sub.add_command(label=('✓  ' if pi == part else '     ') + f'{p["title"]}  ({n}/{len(p["steps"])})',
                                 command=lambda pi=pi: (self.progress.set_part(char, name, pi), self.changed()))
             m.add_cascade(label='Test', menu=sub)
+        now = self.progress.now_next(char, name)[1]
+        ways = quests.WAYS.get(name, {}).get(now[0], []) if now else []
+        for t, cmd in ways[:3]:
+            m.add_command(label=f'Copy  {cmd}' + ('' if t == 'in the step' else f'   ({t})'),
+                          command=lambda cmd=cmd: self._copy_way(cmd))
         m.add_command(label='Check off the current step', command=lambda: self._mark_now(True))
         m.add_command(label='Undo the last step checked', command=lambda: self._mark_now(False))
         m.add_separator()
@@ -882,6 +896,23 @@ class QuestOverlay(Overlay):
             y = self._wrap(PAD + 4, y, w, text, fill=color, font=SMALL) + 2
         return y + (4 if lines else 0)
 
+    def _draw_bag(self, q, key, x, y, w):
+        """Under a step: its /way waypoints, and '🎒 In bags: ...' when you hold its item (orange when another epic
+        needs it too)."""
+        import quests
+        for t, cmd in quests.WAYS.get(q['name'], {}).get(key, [])[:2]:
+            y = self._wrap(x, y - 2, w, f'📍 {cmd}' + ('' if t == 'in the step' else f'  ·  {t}'), fill='#7fb2ff',
+                           font=SMALL) + 4
+        held = self.bag.get(q['name'], {}).get(key)
+        if not held:
+            return y
+        short = any(h < total or others for _, h, _, total, others in held)
+        return self._wrap(x, y - 2, w, '🎒 ' + quests.bag_text(held), fill='#e0a84e' if short else HEAL, font=SMALL) + 4
+
+    def _copy_way(self, cmd):
+        self.top.clipboard_clear()
+        self.top.clipboard_append(cmd)
+
     def _draw_next(self, q, part, now, nxt, w, y):
         import quests
         c = self.c
@@ -909,6 +940,7 @@ class QuestOverlay(Overlay):
             if up:
                 y = self._wrap(PAD + 22, y, w, '↳ ' + up, fill=DIM, font=SMALL) + 2
             y = self._wrap(PAD + 22, y, w, text, fill=color, font=font) + 6
+            y = self._draw_bag(q, key, PAD + 22, y, w)
             c.coords(card, PAD / 2 + 2, top, w - PAD / 2 - 2, y)
             c.create_oval(PAD + 3, top + 4, PAD + 13, top + 14, outline=ACCENT if tag == 'NOW' else DIM, width=2)
             self._rows.append((top, y, key))
@@ -936,6 +968,7 @@ class QuestOverlay(Overlay):
                 card = c.create_rectangle(0, 0, 0, 0, fill=CARD if key == (now and now[0]) else '', outline='')
                 y = self._wrap(x, y + 3, w, text, font=BOLD if is_now else FONT,
                                fill=DIM if is_done else FG if is_now or not q['free'] or chosen else '#b8bcc6') + 3
+                y = self._draw_bag(q, key, x, y, w)
                 if is_now:
                     c.coords(card, PAD / 2 + 2, top, w - PAD / 2 - 2, y)
                     c.create_rectangle(PAD / 2 + 2, top, PAD / 2 + 4, y, fill=ACCENT, outline='')

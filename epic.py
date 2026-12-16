@@ -362,28 +362,32 @@ class Inventory:
     def __init__(self, game_dir, name_server):
         self.path = os.path.join(game_dir, f'{name_server}-Inventory.txt')
         self.mtime, self.keys = None, set()
+        self.counts, self.names = {}, {}   # item key -> how many held / name as the game writes it
 
     def refresh(self):
         try:
             m = os.path.getmtime(self.path)
         except OSError:
-            self.mtime, self.keys = None, set()
+            self.mtime, self.keys, self.counts, self.names = None, set(), {}, {}
             return
         if m == self.mtime:
             return
-        keys = set()
+        counts, names = {}, {}
         try:
             with open(self.path, encoding='latin-1') as fh:
-                next(fh, None)
+                next(fh, None)                                  # Location  Name  ID  Count  Slots
                 for ln in fh:
                     p = ln.rstrip('\r\n').split('\t')
                     if len(p) >= 2 and p[1] and p[1] != 'Empty':
-                        keys.add(item_key(p[1]))
+                        k = item_key(p[1])
+                        n = int(p[3]) if len(p) > 3 and p[3].isdigit() else 1
+                        counts[k] = counts.get(k, 0) + max(n, 1)
+                        names.setdefault(k, re.sub(r' (\+\d+|\([^)]*\))$', '', p[1].strip()))
         except OSError:
             log.exception('Cannot read inventory export %s', self.path)
             return
-        self.mtime, self.keys = m, keys
-        log.info('Inventory export read: %d distinct items', len(keys))
+        self.mtime, self.keys, self.counts, self.names = m, set(counts), counts, names
+        log.info('Inventory export read: %d distinct items', len(counts))
 
 
 def checklist(zone, classes, have, all_zones=False):

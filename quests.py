@@ -3,11 +3,13 @@ and the app's Quests tab."""
 import glob
 import logging
 import os
+import re
 import tkinter as tk
 import webbrowser
 from tkinter import messagebox, ttk
 
 from overlay import load_cfg, save_cfg
+from loc_data import LOCS
 from quest_data import QUESTS
 
 log = logging.getLogger('eqparser.quests')
@@ -28,6 +30,9 @@ FACTIONS = {
     'Shaman Epic': [('Truespirit', 'Max', 'the spirits give the Spear of Fate only at maximum faction')],
     'Wizard Epic': [('Truespirit', 'Indifferent', 'the whole quest runs on Truespirit faction')],
     'Shadow Knight Epic': [('Truespirit', 'Indifferent', 'turn-ins eat items below indifferent: hide / invis first')],
+    "Zimel's Blades (SoulFire)": [('Knights of Truth', 'Warmly', 'Valeron Dushire takes the Testimony of Truth'),
+                                  ('Priests of Life', 'Warmly', 'Brother Hayle in Splitpaw')],
+    'The Fiery Avenger': [('Deepwater Knights', 'Warmly', 'Inte Akera; Kerra Isle mobs give +5 each')],
 }
 
 
@@ -37,7 +42,7 @@ def con(value):
 
 def achievement_names(q):
     """Achievement names the game uses for a quest's completion."""
-    if q['free']:
+    if not q['epic']:
         return []
     c = q['class']
     # the game writes 'Shadowknight Epic 1.0' but 'Collections: Shadow Knight Epic'
@@ -141,6 +146,155 @@ def parent(q, key):
     return None
 
 
+# where a step hands you an item: 'receive X', 'loot a X', 'forage X', 'to make X'... up to the end of that clause
+OBTAIN = re.compile(r'\b(?:receive|receieve|loot|forage|make|acquire|obtain|buy|purchase|craft|get)\b(.*?)(?=[.;!(]| to | then |$)',
+                    re.I)
+NUMBERS = {'a': 1, 'an': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8}
+COPY = '⧉'   # marks a click-to-copy waypoint
+VERB = re.compile(r'\s*(give|hand|turn|return|bring|take|speak|talk|hail|say|combine|kill|slay|go|travel)\b', re.I)
+EPICS = [q for q in QUESTS if q['epic']]   # class epics; not the quests that make an item for one
+
+
+def obtained(q, names):
+    """Items from names (item key -> name) a quest's steps hand you: {step key: {item key: how many}}.
+    A sub-step under 'Forage the following four items' / 'Acquire ...' counts as obtaining what it names."""
+    if not names:
+        return {}
+    alt = '|'.join(re.escape(n) for n in sorted(names.values(), key=len, reverse=True))
+    # an entry of the clause's list must start with the item: 'the Chunk of Tundra', '3 Pearls', not 'Enchanted Diamond'
+    item = re.compile(rf'\s*(?:(?:the|some|of|(\d+|{"|".join(NUMBERS)}))\s+)*(?:x\s*)?({alt})(?:e?s)?(?![\w\'])', re.I)
+    by_name = {n.lower(): k for k, n in names.items()}
+    out = {}
+    for key, pi, text, depth in steps(q):
+        text = re.split(r'\bNOTE\b', text, flags=re.I)[0]   # 'NOTE: if you forage a Rose first...' is advice
+        parts = [m.group(1) for m in OBTAIN.finditer(text)]
+        up = parent(q, key)
+        if up and OBTAIN.search(up) and not VERB.match(text):
+            parts.append(text.split('.')[0])          # 'Chilled Tundra Root from Everfrost.' under 'Forage the following...'
+        hits = {}
+        for seg in parts:
+            for entry in re.split(r',|\band\b|&', seg):
+                m = item.match(entry)
+                if m:
+                    n, k = m.group(1), by_name[m.group(2).lower()]
+                    hits[k] = hits.get(k, 0) + (int(n) if n and n.isdigit() else NUMBERS.get((n or 'a').lower(), 1))
+        if hits:
+            out[key] = hits
+    return out
+
+
+def bags(counts, names):
+    """Epic steps whose item you hold. {quest: {step key: [(name, held, needed by this quest,
+    needed by every epic, [(other quest, how many)])]}}."""
+    per = {q['name']: obtained(q, names) for q in EPICS}
+    need = {}   # item key -> {quest: how many}
+    for qn, st in per.items():
+        for hits in st.values():
+            for k, n in hits.items():
+                need.setdefault(k, {})[qn] = need.setdefault(k, {}).get(qn, 0) + n
+    return {qn: {key: [(names[k], counts.get(k, 0), need[k][qn], sum(need[k].values()),
+                        [(o, n) for o, n in need[k].items() if o != qn]) for k in hits]
+                 for key, hits in st.items()}
+            for qn, st in per.items() if st}
+
+
+def bag_text(items):
+    """'in bags: Chunk of Tundra · also for Ranger Epic (1/2)' for one step."""
+    out = []
+    for name, held, this, total, others in items:
+        t = name + (f' ×{held}' if held > 1 else '')
+        if others:
+            t += '  ·  also ' + ', '.join(o.replace(' Epic', '') + (f' ×{n}' if n > 1 else '') for o, n in others)
+            t += f'  ({min(held, total)}/{total} held)'
+        elif this > 1:
+            t += f'  ({min(held, this)}/{this})'
+        out.append(t)
+    return 'In bags: ' + ';  '.join(out)
+
+
+def bag_short(items):
+    return ', '.join(f'{n} {min(h, t)}/{t}' if t > 1 else n for n, h, _, t, _ in items)
+
+
+INLINE = re.compile(r'\(\s*([+-]?\d+)\s*,\s*([+-]?\d+)(?:\s*,\s*[+-]?\d+)?\s*(?:\)|in\b|,)')   # '(-2300, -930 in East Karana)'
+
+
+def way(a, b):
+    return f'/way {a}, {b}'
+
+
+def _srcs(key):
+    """item_ways() rows' (source, zone, point), same order."""
+    return [(src, zone, p) for src, zone, pts in LOCS.get(key, ()) for p in (pts or [None])]
+
+
+def item_ways(key):
+    """[(text, /way command or None)] for an epic item: each source with its coordinates."""
+    out = []
+    for src, zone, pts in LOCS.get(key, ()):
+        if not pts:
+            out.append((f'{src} · {zone}', None))
+        for a, b, note in pts:
+            out.append((f'{src} · {zone}' + (f' ({note})' if note else ''), way(a, b)))
+    return out
+
+
+def _step_ways():
+    """({quest: {step key: [(text, /way)]}}, {quest: {checklist item key: how many its steps hand you}},
+    {quest: {step key: [checklist item names it hands you]}}).
+    Waypoints: coordinates written in the step, then where the items it hands you come from."""
+    import epic
+    names = {r['key']: r['item'] for r in epic.ITEMS}
+    out, need, items = {}, {}, {}
+    for q in EPICS:
+        got = obtained(q, names)
+        items[q['name']] = {key: [names[k] for k in hits] for key, hits in got.items()}
+        for key, pi, text, depth in steps(q):
+            w = [('in the step', way(*m.groups())) for m in INLINE.finditer(text)]
+            low = text.lower()
+            for k in got.get(key, ()):
+                ws = [(src, zone, t, c) for (src, zone, _), (t, c) in zip(_srcs(k), item_ways(k)) if c]
+                named = [x for x in ws if x[0].lower() in low or epic.zone_key(x[1]) in epic.zone_key(low)]
+                w += [(f'{names[k]}: {t}', c) for _, _, t, c in named]   # skip sources the step doesn't name
+            if w:
+                out.setdefault(q['name'], {})[key] = list(dict.fromkeys(w))
+            for k, n in got.get(key, {}).items():
+                need.setdefault(q['name'], {})[k] = need.setdefault(q['name'], {}).get(k, 0) + n
+    return out, need, items
+
+
+def item_zone(r):
+    """Zone for an epic checklist row; 'N/A' for an item from another quest or with no stated source."""
+    return 'N/A' if r['how'].lower().startswith(('prerequisite quest', 'source not stated')) else r['zone']
+
+
+def item_rows(q, counts):
+    """The epic zone checklist's items for a quest's class, one row per item:
+    [(first checklist row, held, needed here, [(other class, n)])]."""
+    import epic
+    if not q['epic']:
+        return []
+    qty = lambda r: int(m.group(1)) if (m := re.search(r'\(x(\d+)\)', r['how'])) else 1
+    need = {}   # item key -> {class: how many}: the checklist, or the walkthrough steps when they ask for more
+    for r in epic.ITEMS:
+        for c in r['classes']:
+            need.setdefault(r['key'], {})[c] = need.setdefault(r['key'], {}).get(c, 0) + qty(r)
+    for qn, st in STEP_NEED.items():
+        for k, n in st.items():
+            c = BY_NAME[qn]['class']
+            need[k][c] = max(need[k].get(c, 0), n)
+    out, seen = [], set()
+    for r in epic.ITEMS:
+        if q['class'] in r['classes'] and r['key'] not in seen:
+            seen.add(r['key'])
+            n = need[r['key']]
+            out.append((r, counts.get(r['key'], 0), n[q['class']], [(c, k) for c, k in n.items() if c != q['class']]))
+    return out
+
+
+WAYS, STEP_NEED, STEP_ITEMS = _step_ways()
+
+
 class Progress:
     """Steps done, the quest being tracked and the chosen test, per character. Kept in the settings
     file under 'quests': {char: {'active': quest name, 'quests': {name: {'done': [keys], 'part': i}}}}."""
@@ -165,6 +319,24 @@ class Progress:
         q['done'] = sorted(d | set(keys) if on else d - set(keys))
         self.save()
 
+    def mark_held(self, char, bag):
+        """Check off epic steps whose item you hold enough of, once each, so unchecking one later sticks.
+        bag = bags() output. Returns True if anything changed."""
+        changed = False
+        for name, st in bag.items():
+            keys = {k for k, items in st.items() if all(held >= this for _, held, this, _, _ in items)}
+            q = self.data.get(char, {}).get('quests', {}).get(name, {})
+            new = keys - set(q.get('auto', ()))
+            if new:
+                q = self._q(char, name)
+                q['auto'] = sorted(set(q.get('auto', ())) | new)
+                q['done'] = sorted(set(q.get('done', ())) | new)
+                changed = True
+                log.info('Checked off %d %s steps from items in bags', len(new), name)
+        if changed:
+            self.save()
+        return changed
+
     def toggle(self, char, name, key):
         self.set_done(char, name, [key], key not in self.done(char, name))
 
@@ -185,7 +357,7 @@ class Progress:
         name = self.data.get(char, {}).get('active')
         if name in BY_NAME:
             return name
-        return next((q['name'] for c in classes for q in QUESTS if q['class'] == c and not q['free']), QUESTS[0]['name'])
+        return next((q['name'] for c in classes for q in QUESTS if q['class'] == c and q['epic']), QUESTS[0]['name'])
 
     def set_active(self, char, name):
         self.data.setdefault(char, {})['active'] = name
@@ -210,6 +382,137 @@ class Progress:
         return part, (left[0] if left else None), (left[1] if len(left) > 1 else None)
 
 
+class CellButtons:
+    """Real buttons laid over one column's cells of a Treeview (a Treeview can't hold widgets): one per
+    shown row whose cell has text, moved whenever the list scrolls, resizes, opens or closes."""
+
+    def __init__(self, tv, col, scrollbar, command):
+        self.tv, self.col, self.command, self.pool, self._pending = tv, col, command, [], False
+        tv.configure(yscrollcommand=lambda *a: (scrollbar.set(*a), self.later()))
+        for ev in ('<Configure>', '<<TreeviewOpen>>', '<<TreeviewClose>>'):
+            tv.bind(ev, lambda e: self.later(), add='+')
+
+    def later(self):
+        if not self._pending:
+            self._pending = True
+            self.tv.after_idle(self.place)
+
+    def _rows(self, parent=''):
+        for iid in self.tv.get_children(parent):
+            yield iid
+            if self.tv.item(iid, 'open'):
+                yield from self._rows(iid)
+
+    def place(self):
+        self._pending = False
+        tv, n = self.tv, 0
+        for iid in self._rows():
+            text = tv.set(iid, self.col)
+            bb = text and tv.bbox(iid, self.col)
+            if not bb:
+                continue
+            if n == len(self.pool):
+                self.pool.append(ttk.Button(tv, style='Cell.TButton', takefocus=False))
+            b = self.pool[n]
+            n += 1
+            b.configure(text=f'{COPY}  {text.split("  (")[0]}', command=lambda iid=iid, b=b: self.command(iid, b))
+            b.place(x=bb[0] + 2, y=bb[1] + 1, width=bb[2] - 4, height=bb[3] - 2)
+        for b in self.pool[n:]:
+            b.place_forget()
+
+
+class StepList:
+    """The walkthrough as word-wrapped text: part headings, then each step with its checkbox, a copy
+    button per /way and what you hold for it. Click a step to check it off; click a heading to pick that
+    part (free-order quests)."""
+    INDENT, BOX = 24, 22   # px per depth level; hanging indent past the checkbox
+
+    def __init__(self, parent, on_toggle, on_part, on_copy, icon):
+        self.on_toggle, self.on_part, self.on_copy, self.icon = on_toggle, on_part, on_copy, icon   # icon(item) -> image
+        self.buttons, self.part = [], None   # embedded buttons; last heading/step part clicked
+        self.t = t = tk.Text(parent, wrap='word', bg='#23262e', fg='#d7dae0', relief='flat', borderwidth=0,
+                             highlightthickness=0, font=('Segoe UI', 10), padx=8, pady=6, cursor='arrow',
+                             spacing1=2, spacing3=2)
+        sb = ttk.Scrollbar(parent, orient='vertical', command=t.yview)
+        t.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        t.pack(fill='both', expand=True)
+        t.tag_configure('part', foreground='#e0a84e', font=('Segoe UI', 10, 'bold'), spacing1=10, spacing3=4)
+        for d in range(5):
+            x = 6 + self.INDENT * d
+            t.tag_configure(f'd{d}', lmargin1=x, lmargin2=x + self.BOX)          # step: hang past the box
+            t.tag_configure(f'b{d}', lmargin1=x + self.BOX, lmargin2=x + self.BOX)  # its in-bags line
+        t.tag_configure('done', foreground='#5c616c')
+        t.tag_configure('now', background='#3a4152')
+        t.tag_configure('held', foreground='#4fbf6a', font=('Segoe UI', 9))
+        t.tag_configure('short', foreground='#e0a84e', font=('Segoe UI', 9))
+        t.tag_configure('box', font=('Segoe UI Symbol', 10))
+        t.bind('<Button-1>', self._click)
+        t.bind('<Motion>', lambda e: t.configure(cursor='hand2' if self._at(e) else 'arrow'))
+        t.bind('<MouseWheel>', lambda e: t.yview_scroll(-e.delta // 120 * 3, 'units') or 'break')
+        t.configure(state='disabled')
+
+    def _at(self, e):
+        """('k', step key) or ('p', part index) under the mouse, or None."""
+        for tag in self.t.tag_names(self.t.index(f'@{e.x},{e.y}')):
+            if tag[:2] in ('k:', 'p:'):
+                return tag[0], tag[2:]
+        return None
+
+    def _click(self, e):
+        hit = self._at(e)
+        if hit:
+            kind, v = hit
+            self.part = int(v) if kind == 'p' else int(v.split('.')[0])
+            (self.on_part(self.part) if kind == 'p' else self.on_toggle(v))
+        return 'break'   # no text selection / cursor
+
+    def fill(self, q, done, now, part, bag, ways, items):
+        """now: key of the step to do now; part: chosen part of a free-order quest; bag / ways / items (item names
+        the step hands you, shown as icons): per step key."""
+        t = self.t
+        # keep the line at the top (a fraction drifts: buttons and icons change line heights after layout)
+        top = t.index('@0,0') if q['name'] == getattr(self, '_quest', None) else '1.0'
+        self._quest = q['name']
+        t.configure(state='normal')
+        t.delete('1.0', 'end')
+        for b in self.buttons:
+            b.destroy()
+        self.buttons = []
+        for pi, p in enumerate(q['parts']):
+            n = sum(f'{pi}.{si}' in done for si in range(len(p['steps'])))
+            mark = '▶ ' if q['free'] and pi == part else ''
+            t.insert('end', f'{mark}{p["title"] or q["name"]}   ({n}/{len(p["steps"])})\n', ('part', f'p:{pi}'))
+            for si, (text, depth) in enumerate(p['steps']):
+                key = f'{pi}.{si}'
+                d = min(depth, 4)
+                tags = (f'd{d}', f'k:{key}') + (('done',) if key in done else ('now',) if key == now else ())
+                t.insert('end', '☑' if key in done else '☐', tags + ('box',))
+                t.insert('end', ' ', tags)
+                for name in items.get(key, []):
+                    img = self.icon(name)
+                    if img:
+                        t.image_create('end', image=img, align='center', padx=1)
+                        for tag in tags:
+                            t.tag_add(tag, 'end-2c')
+                t.insert('end', ' ' + text, tags)
+                for _, cmd in ways.get(key, [])[:3]:
+                    btn = ttk.Button(t, text=f'{COPY}  {cmd}', style='Cell.TButton', takefocus=False)
+                    btn.configure(command=lambda cmd=cmd, btn=btn: self.on_copy(cmd, btn))
+                    t.insert('end', ' ', tags)
+                    t.window_create('end', window=btn, align='center', padx=2)
+                    for tag in tags:                 # keeps the step's indent when the button wraps
+                        t.tag_add(tag, 'end-2c')
+                    self.buttons.append(btn)
+                t.insert('end', '\n', tags)   # tagging the newline carries the 'now' highlight to the edge
+                held = bag.get(key)
+                if held:
+                    short = any(h < total or others for _, h, _, total, others in held)
+                    t.insert('end', '🎒 ' + bag_text(held) + '\n', (f'b{d}', f'k:{key}', 'short' if short else 'held'))
+        t.configure(state='disabled')
+        t.yview(top)
+
+
 class QuestTab:
     """Quests tab: quest list on the left, the walkthrough as a checklist on the right."""
 
@@ -217,6 +520,7 @@ class QuestTab:
         self.progress, self.on_change = progress, on_change
         self.char, self.classes = '', []
         self.exports = None   # set by the app once a log is open
+        self.bag, self.counts = {}, {}   # bags() output and item key -> how many held, from the inventory export
         self.frame = f = ttk.Frame(parent_nb)
         body = ttk.PanedWindow(f, orient='horizontal')
         body.pack(fill='both', expand=True)
@@ -229,7 +533,7 @@ class QuestTab:
         self.list.heading('#0', text='Quest', anchor='w')
         self.list.heading('cls', text='Class', anchor='w')
         self.list.heading('done', text='Progress', anchor='e')
-        self.list.column('#0', width=220)
+        self.list.column('#0', width=245)
         self.list.column('cls', width=110)
         self.list.column('done', width=90, anchor='e')
         self.list.tag_configure('group', foreground='#8a909c', font=('Segoe UI', 9, 'bold'))
@@ -255,21 +559,40 @@ class QuestTab:
         self.hint.pack(anchor='w', pady=(0, 6))
         self.reqs = ttk.Frame(right)   # achievements + faction needs, rebuilt in show()
         self.reqs.pack(fill='x', pady=(0, 6))
-        self.tree = ttk.Treeview(right, columns=(), selectmode='browse')
-        self.tree.heading('#0', text='Step', anchor='w')
-        self.tree.tag_configure('part', foreground='#e0a84e', font=('Segoe UI', 10, 'bold'))
-        self.tree.tag_configure('done', foreground='#5c616c')
-        self.tree.tag_configure('now', background='#3a4152')
-        sb = ttk.Scrollbar(right, orient='vertical', command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
+        self.pages = ttk.Notebook(right)
+        self.pages.pack(fill='both', expand=True)
+        walk = ttk.Frame(self.pages)
+        self.pages.add(walk, text='Walkthrough')
+        st = ttk.Style(self.frame)
+        st.configure('Cell.TButton', background='#2f4466', foreground='#dbe7ff', padding=(6, 0), font=('Segoe UI', 9),
+                     borderwidth=0, anchor='w')
+        st.map('Cell.TButton', background=[('active', '#3d5a86'), ('pressed', '#4a6ea3')])
+        self.item_icon = lambda icon_id, size=18: ''   # set by the app once the game's icons are found
+        self.steps = StepList(walk, self.toggle, self.pick_part, self.copy_way, self.icon)
+
+        items = ttk.Frame(self.pages)
+        self.pages.add(items, text='Items')
+        ttk.Label(items, text='Epic items from the wiki zone checklist, counted from your /outputfile inventory export. '
+                              'Orange = another epic needs it too, so keep enough for both. '
+                              'The waypoint buttons copy a /way to paste in game.',
+                  style='Status.TLabel', wraplength=900, justify='left').pack(anchor='w', pady=(6, 4))
+        self.items = ttk.Treeview(items, columns=('held', 'zone', 'how', 'way', 'also'), selectmode='browse')
+        for col, text, w, anchor in (('#0', 'Item', 230, 'w'), ('held', 'Held', 60, 'center'), ('zone', 'Zone', 140, 'w'),
+                                     ('how', 'How to get it', 230, 'w'), ('way', 'Waypoint', 170, 'w'),
+                                     ('also', 'Also needed for', 150, 'w')):
+            self.items.heading(col, text=text, anchor=anchor)
+            self.items.column(col, width=w, minwidth=w * 3 // 4, anchor=anchor, stretch=col in ('#0', 'how'))
+        self.items.tag_configure('held', foreground='#4fbf6a')
+        self.items.tag_configure('short', foreground='#e0a84e')
+        sb = ttk.Scrollbar(items, orient='vertical', command=self.items.yview)
+        self.item_btns = CellButtons(self.items, 'way', sb, lambda iid, b: self.copy_way(self.item_cmd(iid), b))
         sb.pack(side='right', fill='y')
-        self.full = ttk.Label(right, style='Status.TLabel', wraplength=900, justify='left')
-        self.full.pack(side='bottom', fill='x', pady=(6, 0))
-        self.tree.pack(fill='both', expand=True)
-        self.full.bind('<Configure>', lambda e: self.full.config(wraplength=max(200, e.width - 10)))
-        self.tree.bind('<<TreeviewSelect>>', lambda e: self.full.config(text=self.step_text()))
-        self.tree.bind('<ButtonRelease-1>', self.click)
-        self.tree.bind('<Double-1>', lambda e: self.pick_test())
+        self.item_ways = ttk.Frame(items)              # copy buttons for the selected item's waypoints
+        self.item_ways.pack(side='bottom', fill='x', pady=(4, 0))
+        self.item_where = ttk.Label(items, style='Status.TLabel', wraplength=900, justify='left')
+        self.item_where.pack(side='bottom', fill='x', pady=(6, 0))
+        self.items.pack(fill='both', expand=True)
+        self.items.bind('<<TreeviewSelect>>', lambda e: self.item_selected())
         self.fill_list()
 
     def quest(self):
@@ -278,9 +601,10 @@ class QuestTab:
             self._last = sel[0]
         return BY_NAME.get(getattr(self, '_last', None), QUESTS[0])
 
-    def set_char(self, char, classes, exports=None):
-        stamp = exports and (exports.ach_mtime, exports.fac_mtime)
+    def set_char(self, char, classes, exports=None, bag=None, counts=None, bag_stamp=None):
+        stamp = (exports and (exports.ach_mtime, exports.fac_mtime), bag_stamp)
         if (char, classes, stamp) != (self.char, self.classes, getattr(self, '_stamp', None)):
+            self.bag, self.counts = bag or {}, counts or {}
             first = (char, classes) != (self.char, self.classes)
             self.char, self.classes, self.exports, self._stamp = char, classes, exports, stamp
             self.fill_list(select=self.progress.active(char, classes) if first else None)
@@ -289,8 +613,9 @@ class QuestTab:
         keep = select or (self.quest()['name'] if self.list.get_children() else None)
         self.list.delete(*self.list.get_children())
         active = self.progress.active(self.char, self.classes)
-        groups = [('YOUR CLASSES', [q for q in QUESTS if q['class'] in self.classes]),
-                  ('OTHER CLASSES', [q for q in QUESTS if q['class'] not in self.classes])]
+        order = [x for q in QUESTS if not q['for'] for x in [q] + [p for p in QUESTS if p['for'] == q['name']]]
+        groups = [('YOUR CLASSES', [q for q in order if q['class'] in self.classes]),
+                  ('OTHER CLASSES', [q for q in order if q['class'] not in self.classes])]
         for label, qs in groups:
             if not qs:
                 continue
@@ -300,7 +625,7 @@ class QuestTab:
                 done = len(self.progress.done(self.char, q['name']))
                 achieved = bool(self.exports) and self.exports.requirements(q)['achieved']
                 tags = ('complete',) if achieved or done >= total else ('mine',) if q['class'] in self.classes else ()
-                self.list.insert(g, 'end', iid=q['name'], text=('▶ ' if q['name'] == active else '   ') + q['name'],
+                self.list.insert(g, 'end', iid=q['name'], text=('▶ ' if q['name'] == active else '   ') + ('↳ ' if q['for'] else '') + q['name'],
                                  values=(q['class'], '✓ achieved' if achieved else f'{done}/{total}  {100 * done // total}%'),
                                  tags=tags + (('tracked',) if q['name'] == active else ()))
         self.list.selection_set(keep or active)
@@ -314,27 +639,16 @@ class QuestTab:
         self.title.config(text=q['name'])
         if q['free']:
             self.test_btn.pack(side='left', padx=(6, 0))
-            self.hint.config(text=f'Any order. Doing: {q["parts"][part]["title"]}  ·  double-click a test to switch  ·  '
+            self.hint.config(text=f'Any order. Doing: {q["parts"][part]["title"]}  ·  click a test\'s heading to switch  ·  '
                                   'click a step to check it off')
         else:
             self.test_btn.pack_forget()
             self.hint.config(text='Click a step to check it off. The overlay shows the first step not done '
                                   'and the one after it.')
         self.show_reqs(q)
-        y = self.tree.yview()[0]
-        self.tree.delete(*self.tree.get_children())
-        for pi, p in enumerate(q['parts']):
-            keys = [f'{pi}.{si}' for si in range(len(p['steps']))]
-            n = sum(k in done for k in keys)
-            title = p['title'] or q['name']
-            mark = '▶ ' if q['free'] and pi == part else ''
-            self.tree.insert('', 'end', iid=f'p{pi}', text=f'{mark}{title}   ({n}/{len(keys)})', open=True, tags=('part',))
-            for si, (text, depth) in enumerate(p['steps']):
-                key = f'{pi}.{si}'
-                tags = ('done',) if key in done else ('now',) if now and key == now[0] else ()
-                self.tree.insert(f'p{pi}', 'end', iid=key, tags=tags,
-                                 text=('      ' * depth) + ('☑  ' if key in done else '☐  ') + text)
-        self.tree.yview_moveto(y)
+        self.steps.fill(q, done, now and now[0], part, self.bag.get(q['name'], {}), WAYS.get(q['name'], {}),
+                        STEP_ITEMS.get(q['name'], {}))
+        self.show_items(q)
         self.track_btn.config(text='Tracked in overlay' if q['name'] == self.progress.active(self.char, self.classes)
                               else 'Track in overlay')
 
@@ -361,18 +675,77 @@ class QuestTab:
             ttk.Label(self.reqs, text=text, foreground=color, wraplength=900, justify='left').grid(
                 row=i, column=1, sticky='w')
 
-    def step_text(self):
-        """Full text of the selected step (the list cuts long ones off)."""
-        sel = self.tree.selection()
-        if not sel or sel[0].startswith('p'):
-            return ''
-        pi, si = map(int, sel[0].split('.'))
-        return self.quest()['parts'][pi]['steps'][si][0]
+    def show_items(self, q):
+        self.items.delete(*self.items.get_children())
+        rows = item_rows(q, self.counts)
+        if not rows:
+            self.pages.tab(1, state='hidden')
+            self.item_btns.later()
+            return
+        self.pages.tab(1, state='normal')
+        have = 0
+        for r, held, need, others in sorted(rows, key=lambda x: (x[1] >= x[2], x[0]['item'])):
+            total = need + sum(n for _, n in others)
+            have += held >= need
+            tag = ('short',) if others and held < total else ('held',) if held >= need else ()
+            also = ', '.join(c + (f' ×{n}' if n > 1 else '') for c, n in others)
+            ways = [c for _, c in item_ways(r['key']) if c]
+            self.items.insert('', 'end', iid=r['key'], tags=tag, text=('✓  ' if held >= need else '○  ') + r['item'],
+                              image=self.icon(r['item']),
+                              values=(f'{held}/{total if others else need}', item_zone(r), r['how'],
+                                      ways[0] + (f'  (+{len(ways) - 1} more)' if len(ways) > 1 else '') if ways else '', also))
+        self.pages.tab(1, text=f'Items  {have}/{len(rows)}' if rows else 'Items')
+        self.item_btns.later()
 
-    def click(self, e):
-        key = self.tree.identify_row(e.y)
-        if key and not key.startswith('p'):
-            self.progress.toggle(self.char, self.quest()['name'], key)
+    def icon(self, item):
+        """Item icon from the epic checklist's icon numbers, or ''."""
+        import epic
+        n = epic.ICON.get(item)
+        return self.item_icon(n, 18) if n else ''
+
+    def item_selected(self):
+        self.item_where.config(text=self.where_text())
+        sel = self.items.selection()
+        self._way_buttons(self.item_ways, [(t, c) for t, c in item_ways(sel[0]) if c] if sel else [])
+
+    def _way_buttons(self, bar, ways):
+        """One 'Copy /way' button per waypoint (first 4), each with where it points."""
+        for w in bar.winfo_children():
+            w.destroy()
+        for t, cmd in ways[:4]:
+            b = ttk.Button(bar, text=f'{COPY}  Copy {cmd}', style='Cell.TButton')
+            b.configure(command=lambda cmd=cmd, b=b: self.copy_way(cmd, b))
+            b.pack(side='left', ipady=3)
+            if t != 'in the step':
+                ttk.Label(bar, text=t, style='Status.TLabel').pack(side='left', padx=(6, 14))
+            else:
+                ttk.Frame(bar, width=10).pack(side='left')
+
+    def item_cmd(self, key=None):
+        key = key or (self.items.selection() or [None])[0]
+        ways = key and [c for _, c in item_ways(key) if c]
+        return ways[0] if ways else None
+
+    def copy_way(self, cmd, button=None):
+        """Put a /way command on the clipboard, to paste into the game's chat; the button shows 'Copied' a moment."""
+        if not cmd:
+            return
+        self.frame.clipboard_clear()
+        self.frame.clipboard_append(cmd)
+        if button:
+            text = button.cget('text')
+            button.configure(text='✓  Copied')
+            button.after(900, lambda: button.winfo_exists() and button.cget('text') == '✓  Copied'
+                         and button.configure(text=text))
+        self.hint.config(text=f'Copied  {cmd}  - paste it into the game chat (Ctrl+V).')
+
+    def toggle(self, key):
+        self.progress.toggle(self.char, self.quest()['name'], key)
+        self.changed()
+
+    def pick_part(self, pi):
+        if self.quest()['free']:
+            self.progress.set_part(self.char, self.quest()['name'], pi)
             self.changed()
 
     def track(self):
@@ -380,12 +753,9 @@ class QuestTab:
         self.changed()
 
     def pick_test(self):
-        q, sel = self.quest(), self.tree.selection()
-        if not q['free'] or not sel:
-            return
-        pi = int(sel[0][1:] if sel[0].startswith('p') else sel[0].split('.')[0])
-        self.progress.set_part(self.char, q['name'], pi)
-        self.changed()
+        """'Do this test': the test of the heading or step clicked last."""
+        if self.steps.part is not None:
+            self.pick_part(self.steps.part)
 
     def reset(self):
         q = self.quest()
@@ -415,4 +785,27 @@ if __name__ == '__main__':   # self-test on a throwaway character
     assert part == 2 and now[0] == '2.0', now
     assert all(q['parts'] and all(p['steps'] for p in q['parts']) for q in QUESTS)
     assert parent(BY_NAME[ct], '2.2') == 'Kill Froglok Raiders in Swamp of No Hope'
+    # items in bags: obtain steps only, plural / numbered, sub-steps under 'Forage the following...'
+    names = {'chilled tundra root': 'Chilled Tundra Root', 'diamond': 'Diamond', 'pearlescent fragment': 'Pearlescent Fragment'}
+    b = bags({'chilled tundra root': 1, 'diamond': 5, 'pearlescent fragment': 1}, names)
+    assert b['Druid Epic']['1.1'] == [('Chilled Tundra Root', 1, 1, 2, [('Ranger Epic', 1)])], b['Druid Epic']
+    assert b['Cleric Epic']['2.2'][0][2] == 4                  # 'get 4 Pearlescent Fragments'
+    assert 'Enchanter Epic' not in b                           # 'to get the Enchanted Diamond' is not a Diamond
+    pr.mark_held('x', b)
+    assert '2.2' not in pr.done('x', 'Cleric Epic') and '1.1' in pr.done('x', 'Druid Epic')   # 1 of 4 is not enough
+    pr.toggle('x', 'Druid Epic', '1.1')
+    pr.mark_held('x', b)
+    assert '1.1' not in pr.done('x', 'Druid Epic')             # unchecking an auto-checked step sticks
+    w = {r[0]['item']: r for r in item_rows(BY_NAME['Warrior Epic'], {'diamond': 1})}
+    assert w['Diamond'][1:3] == (1, 2) and len(w) == len({x[0]['key'] for x in w.values()})
+    d = {r[0]['item']: r for r in item_rows(BY_NAME['Druid Epic'], {})}
+    assert ('Ranger', 1) in d['Pulsing Green Stone'][3]        # the Ranger walkthrough needs it too
+    assert WAYS['Druid Epic']['0.6'] == [('in the step', '/way -2300, -930')]
+    p = {r[0]['item']: item_zone(r[0]) for r in item_rows(BY_NAME['Paladin Epic'], {})}
+    assert p['SoulFire'] == p['Fiery Avenger'] == 'N/A' and p['Mark of Atonement'] == 'Plane of Hate'
+    fa = BY_NAME['The Fiery Avenger']
+    assert fa['for'] == 'Paladin Epic' and not fa['epic'] and fa not in EPICS and item_rows(fa, {}) == []
+    assert achievement_names(fa) == [] and len(EPICS) == 16
+    m = {r[0]['item']: item_zone(r[0]) for r in item_rows(BY_NAME['Monk Epic'], {})}
+    assert m['Silk Swatch'] == m['Spell: Gather Shadows'] == 'N/A'
     print('ok')

@@ -14,18 +14,24 @@ import urllib.request
 
 API = 'https://eqlwiki.com/api.php'
 WIKI = 'https://eqlwiki.com/'
-# page title -> (quest name, class, steps can be done in any order)
+# page title -> (quest name, class, steps can be done in any order, epic it hands an item to or None)
 PAGES = {
-    "Crusader's Tests": ("Crusader's Tests", 'Shadow Knight', True),
-    **{f'{c} Epic Quest': (f'{c} Epic', c, False) for c in (
+    "Crusader's Tests": ("Crusader's Tests", 'Shadow Knight', True, None),
+    **{f'{c} Epic Quest': (f'{c} Epic', c, False, None) for c in (
         'Bard', 'Beastlord', 'Berserker', 'Cleric', 'Druid', 'Enchanter', 'Magician', 'Monk', 'Necromancer',
         'Paladin', 'Ranger', 'Rogue', 'Shadow Knight', 'Shaman', 'Warrior', 'Wizard')},
+    # quests that make an item an epic needs; listed under that epic
+    'The Sword of Nobility': ('Sword of Nobility (Ghoulbane)', 'Paladin', False, 'Paladin Epic'),
+    "Zimel's Blades (SoulFire)": ("Zimel's Blades (SoulFire)", 'Paladin', False, 'Paladin Epic'),
+    'The Fiery Avenger': ('The Fiery Avenger', 'Paladin', False, 'Paladin Epic'),
 }
 # pages with several checklists: which blocks to use (default: all)
 BLOCKS = {
     'Ranger Epic Quest': [1],    # block 0 is a short summary of block 1
     'Wizard Epic Quest': [0],    # 0 = post-revamp (EQL), 1 = pre-revamp
 }
+# pages whose short plain lines ('Components') head parts; elsewhere such lines are notes
+PLAIN_TITLES = {'The Sword of Nobility'}
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'quest_data.py')
 
 
@@ -39,7 +45,7 @@ def fetch():
 
 def clean(text):
     text = re.sub(r'<!--.*?-->', '', text)
-    text = re.sub(r'\[\[(?:[^|\]]*\|)?([^\]]*)\]\]', r'\1', text)          # [[target|label]] -> label
+    text = re.sub(r'\[\[:?(?:[^|\]]*\|)?([^\]]*)\]\]', r'\1', text)        # [[target|label]], [[:page]] -> label
     text = re.sub(r'\[https?://\S+ ([^\]]*)\]', r'\1', text)                 # [url label] -> label
     text = re.sub(r'\{\{[^}]*\}\}', '', text)
     text = re.sub(r'<br\s*/?>', ' ', text)
@@ -72,7 +78,7 @@ def blocks(wikitext):
     return out
 
 
-def parse(lines):
+def parse(lines, plain_titles=False):
     parts, heads = [], {}   # heads: heading level -> text, for 'Stage 1 · Field of Bone' titles
     items = []              # (depth, raw text) bullets in order, with ('part', title) markers
     for line in lines:
@@ -88,6 +94,8 @@ def parse(lines):
             items.append((m[1].count('*') + m[1].count('#') + m[1].count(':'), m[2]))
         elif re.match(r"^'''[^']{1,60}'''\s*$", s):   # short bold line = part title; long ones are steps
             items.append(('part', clean(s)))
+        elif plain_titles and len(s) <= 60 and not s.endswith('.') and not s.startswith(('{', '|', '!', '[[File')):
+            items.append(('part', clean(s)))                 # short plain line, e.g. 'Components'
     headed = any(d == 'part' for d, _ in items)
     for i, (depth, raw) in enumerate(items):
         if depth == 'part':
@@ -117,13 +125,13 @@ def parse(lines):
 def build(data):
     quests = []
     pages = {p['title']: p for p in data['query']['pages'].values()}
-    for title, (name, cls, free) in PAGES.items():
+    for title, (name, cls, free, for_) in PAGES.items():
         text = pages[title]['revisions'][0]['slots']['main']['*']
         bl = blocks(text)
         use = BLOCKS.get(title, range(len(bl)))
-        parts = parse([line for i in use for line in bl[i]])
-        quests.append({'name': name, 'class': cls, 'free': free, 'url': WIKI + title.replace(' ', '_'),
-                       'parts': parts})
+        parts = parse([line for i in use for line in bl[i]], title in PLAIN_TITLES)
+        quests.append({'name': name, 'class': cls, 'free': free, 'epic': not free and not for_, 'for': for_,
+                       'url': WIKI + title.replace(' ', '_'), 'parts': parts})
         print(f'{name:22} {len(parts):3} parts {sum(len(p["steps"]) for p in parts):4} steps')
     return quests
 
