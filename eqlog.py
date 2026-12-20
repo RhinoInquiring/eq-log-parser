@@ -61,7 +61,8 @@ def player_from_path(path):
 
 class Fight:
     __slots__ = ('start', 'end', 'last_dmg', 'last_kill', 'edges', 'heals', 'kills', 'target', 'xp',
-                 'misses', 'avoid', 'series', 'sess', 'active', 'stances', 'invokes', 'uncast', 'me_series')
+                 'misses', 'avoid', 'series', 'sess', 'active', 'stances', 'invokes', 'uncast', 'me_series',
+                 'visit')
 
     def __init__(self, t):
         self.start = self.end = self.last_dmg = t
@@ -79,6 +80,7 @@ class Fight:
         self.active = None    # combined combat seconds, for a merged session view
         self.stances, self.invokes = [], []   # your stance / invocation, in order, while this fight ran
         self.uncast = {}      # spell -> your hits with it that no cast of yours led to (procs)
+        self.visit = -1       # index into its session's visits (zone it started in); -1 = before any zone line
 
     @property
     def duration(self):
@@ -130,6 +132,7 @@ class Session:
     def __init__(self, t):
         self.start = self.end = t
         self.zones, self.levels, self.loot, self.fights = [], [], [], []
+        self.visits = []      # [zone, entered at]: one per zone-in, a re-entry later is a new visit
         self.kills = self.copper = 0
         self.xp = 0.0
 
@@ -146,6 +149,7 @@ class Parser:
         self.last_t = 0
         self.classes = []        # e.g. ['SHD', 'MNK', 'SHM'] from the player's latest /who line
         self.stance = self.invocation = None   # yours, from the latest switch; None until the log shows one
+        self.zone = None         # zone you are in, carried into a new session until the next zone line
         self._pending = {}       # spell -> when you began casting it, until it lands or is interrupted
         self.spell_hits = {}     # spell -> [your hits, hits that landed as a cast of yours]
         self._skill_t, self.skill_hits = {}, {}   # your melee skill -> last hit time / how many hits
@@ -186,6 +190,8 @@ class Parser:
             self._close_fight()
             s = self.session = Session(t)
             self.sessions.append(s)
+            if self.zone:
+                s.visits.append([self.zone, t])
         s.end = t
 
         if msg[:1] == '[' and (m := RE_WHO.match(msg)) and m[2] == self.me:
@@ -262,8 +268,12 @@ class Parser:
                 self.invocation = m[1].capitalize()
                 self._setup('invokes', self.invocation, t)
         elif msg.startswith('You have entered '):
-            if (m := RE_ZONE.match(msg)) and (not s.zones or s.zones[-1] != m[1]):
-                s.zones.append(m[1])
+            if m := RE_ZONE.match(msg):
+                self.zone = m[1]
+                if not s.zones or s.zones[-1] != m[1]:
+                    s.zones.append(m[1])
+                if not s.visits or s.visits[-1][0] != m[1]:   # same zone again (death, /camp) = same visit
+                    s.visits.append([m[1], t])
 
     def _dmg(self, t, src, tgt, ability, n, mod):
         src, tgt = self._norm(src) if src else '', self._norm(tgt)
@@ -272,6 +282,7 @@ class Parser:
             self._close_fight()
             f = self.fight = Fight(t)
             f.sess = len(self.sessions) - 1
+            f.visit = len(self.sessions[-1].visits) - 1
             f.stances = [self.stance] if self.stance else []
             f.invokes = [self.invocation] if self.invocation else []
         f.end = f.last_dmg = t
@@ -357,6 +368,28 @@ class Parser:
             self.fight = None
 
     # ---- views ----
+    def visit_zone(self, si, vi):
+        return self.sessions[si].visits[vi][0] if si >= 0 and vi >= 0 else 'Unknown zone'
+
+    def visit_span(self, si, vi):
+        """(entered, left) of a zone visit: until the next zone-in or the session's end."""
+        s = self.sessions[si]
+        v = s.visits
+        return (v[vi][1] if vi >= 0 else s.start), (v[vi + 1][1] if vi + 1 < len(v) else s.end)
+
+    def visit_fights(self, si, vi):
+        return [f for f in self.session_fights(si) if f.visit == vi]
+
+    def zone_visits(self):
+        """{zone: [(session, visit)]} for every visit with a fight in it, oldest first."""
+        out = {}
+        for f in self.fights + ([self.fight] if self.fight else []):
+            if f.sess >= 0:
+                v = out.setdefault(self.visit_zone(f.sess, f.visit), [])
+                if (f.sess, f.visit) not in v:
+                    v.append((f.sess, f.visit))
+        return out
+
     def session_fights(self, i):
         """Fights of session i, including the one still open."""
         out = list(self.sessions[i].fights)
@@ -695,6 +728,7 @@ if __name__ == '__main__':
     s = p.sessions[0]
     assert (s.zones, s.kills, s.xp, s.copper, s.levels, len(s.fights)) == (['The Hole'], 1, 0.208, 4966, [50], 2)
     assert s.loot[0][1:] == ('Drolvarg Pelt', 'a drolvarg sentry')
+    assert [f.visit for f in s.fights] == [0, 0] and p.zone_visits() == {'The Hole': [(0, 0)]}
     assert p.classes == ['SHD', 'MNK', 'SHM'], p.classes
     m = merge(s.fights)
     assert m.duration == 9 and p.fight_damage(m) == 1193 + 5 and p.top_hit(m)[0] == 482
@@ -767,4 +801,21 @@ if __name__ == '__main__':
     assert p.gems1(p.fights + [p.fight, later]) == [None, 'Drain Spirit X', 'Drain Spirit X']
     assert p.spell_hits == {'Drain Spirit X': [3, 1], 'Vampiric Embrace': [1, 0], 'Reaving Strike': [6, 0]}
     assert merge(p.fights + [p.fight]).stances == ['Striker', 'Weapon affinity']
+    # zone visits: Sebilis, Cabilis, Sebilis again = 3 visits; dying and zoning back in is the same visit
+    z = Parser('Hero')
+    for ln in ['[Tue Dec 15 19:00:00 2026] You have entered The Ruins of Sebilis.',
+               '[Tue Dec 15 19:01:00 2026] You slash a froglok for 10 points of damage.',
+               '[Tue Dec 15 19:05:00 2026] You have entered The Ruins of Sebilis.',
+               '[Tue Dec 15 19:06:00 2026] You slash a froglok for 10 points of damage.',
+               '[Tue Dec 15 19:10:00 2026] You have entered Cabilis.',
+               '[Tue Dec 15 19:20:00 2026] You have entered The Ruins of Sebilis.',
+               '[Tue Dec 15 19:21:00 2026] You slash a froglok for 10 points of damage.',
+               '[Tue Dec 15 19:30:00 2026] You slash a froglok for 10 points of damage.']:
+        z.feed(ln)
+    assert [v[0] for v in z.sessions[0].visits] == ['The Ruins of Sebilis', 'Cabilis', 'The Ruins of Sebilis']
+    assert [f.visit for f in z.session_fights(0)] == [0, 0, 2, 2]
+    assert z.zone_visits() == {'The Ruins of Sebilis': [(0, 0), (0, 2)]}
+    assert z.visit_span(0, 0)[1] - z.visit_span(0, 0)[0] == 600 and len(z.visit_fights(0, 2)) == 2
+    z.feed('[Wed Dec 16 19:00:00 2026] You slash a froglok for 10 points of damage.')   # new session, same zone
+    assert z.sessions[1].visits[0][0] == 'The Ruins of Sebilis' and z.fight.visit == 0
     print('ok')

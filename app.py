@@ -1,6 +1,7 @@
 """EQ Legends log parser: dashboard of the current fight / session, with every past session and fight
 browsable from the sidebar, plus the in-game overlay. Usage: pyw app.py [logfile]"""
 import glob
+import re
 import os
 import sys
 import threading
@@ -35,7 +36,12 @@ TILES = {
 DEFAULT_TILES = ['duration', 'damage', 'dps', 'my_dps', 'healing', 'taken', 'avoid', 'top_hit', 'mobs', 'xp_hr']
 DEF_COLS = ('Swings', 'Hit %', 'Miss %', 'Dodge %', 'Parry %', 'Block %', 'Riposte %', 'Absorb %')
 AVOIDED = ('miss', 'dodge', 'parry', 'block', 'riposte', 'absorb')
-PINS = ('live', 'cur', 'all')   # sidebar rows above the sessions
+PINS = ('live', 'cur', 'all', 'zones')   # sidebar rows above the sessions
+
+
+def zone_base(zone):
+    """Instance names -> their base zone: 'Kedge Keep - Solo 1 (Awakened)', 'The Ruins of Sebilis 4 (Refined)'."""
+    return re.sub(r'( - .*|( \d+)? \([^)]*\))$', '', zone)
 TAKEN_COLS = ('Damage', '%', 'Hits', 'Max', 'Avg', 'Avoided', 'Avoid %')
 HEAL_COLS = ('Healing', '%', 'Casts', 'Avg')
 SETUP_COLS = ('Fights', 'Combat time', 'Damage', 'DPS', 'Taken / s', 'Avoid %', 'Melee hits', 'Procs', 'Spellblade %',
@@ -125,6 +131,8 @@ def make_tree(parent, cols, widths, first=None):
     tv.tag_configure('heal', foreground='#7fc98f')
     tv.tag_configure('target', foreground=DIM)
     tv.tag_configure('session', foreground=ACCENT, font=(FONT, 10, 'bold'))
+    tv.tag_configure('visit', foreground='#c9b48a')
+    tv.tag_configure('zone', foreground=FG)
     tv.tag_configure('pin', foreground='#7fb2ff', font=(FONT, 10, 'bold'))
     sb = ttk.Scrollbar(frame, orient='vertical', command=tv.yview)
     tv.configure(yscrollcommand=sb.set)
@@ -436,6 +444,8 @@ class App:
         self.side.insert('', 'end', iid='live', text='●  Current fight', tags=('pin',))
         self.side.insert('', 'end', iid='cur', text='●  Current session', tags=('pin',))
         self.side.insert('', 'end', iid='all', text='●  All sessions', tags=('pin',))
+        self.side.insert('', 'end', iid='zones', text='●  Zones', tags=('pin',))
+        self.zone_ids = {}   # sidebar iid -> (zone or base zone, is a base row with its instances)
         self.side.selection_set('live')
         self.side.bind('<<TreeviewSelect>>', lambda e: self.select())
 
@@ -666,6 +676,8 @@ class App:
         threading.Thread(target=self.icons.load_spells, daemon=True).start()
         self.path, self.n_fights, self.n_sess = path, 0, 0
         self.side.delete(*[i for i in self.side.get_children() if i not in PINS])
+        self.side.delete(*self.side.get_children('zones'))
+        self.zone_ids, self._zone_key = {}, None
         self.view = ('live',)
         self.stop = threading.Event()
         threading.Thread(target=self.read, args=(path, self.parser, self.stop), daemon=True).start()
@@ -718,14 +730,23 @@ class App:
         sel = self.side.selection()
         if sel:
             iid = sel[0]
-            self.view = (iid,) if iid in PINS else (iid[0], int(iid[1:]))
+            if iid in PINS:
+                self.view = (iid,)
+            elif iid in self.zone_ids:
+                self.view = ('z', *self.zone_ids[iid])
+            elif iid[0] == 'v':
+                self.view = ('v', *map(int, iid[1:].split('_')))
+            else:
+                self.view = (iid[0], int(iid[1:]))
             self.refresh()
 
     def snapshot(self):
         """Everything the dashboard shows for self.view. Call under the lock."""
         p, v = self.parser, self.view
-        if v[0] == 'all':
+        if v[0] in ('all', 'zones'):
             return self.snapshot_all()
+        if v[0] in ('v', 'z'):
+            return self.snapshot_zone()
         if v[0] == 'live':
             f = p.fight or (p.fights[-1] if p.fights else None)
             if not f:
@@ -744,13 +765,41 @@ class App:
         self.scope = (fights, f, is_fight)
         return self.dashboard(f, fights, is_fight, s, s.end - s.start)
 
+    def zone_fights(self, zone, group):
+        """[(session, visit, fights)] for a zone, or for a base zone and its instances."""
+        p = self.parser
+        return [(si, vi, p.visit_fights(si, vi)) for z, visits in p.zone_visits().items()
+                if (zone_base(z) == zone if group else z == zone) for si, vi in visits]
+
+    def snapshot_zone(self):
+        """A zone visit ('v', session, visit) or every visit to a zone ('z', zone, with instances)."""
+        p, v = self.parser, self.view
+        visits = ([(v[1], v[2], p.visit_fights(v[1], v[2]))] if v[0] == 'v' and v[1] < len(p.sessions)
+                  else self.zone_fights(v[1], v[2]) if v[0] == 'z' else [])
+        visits = sorted((x for x in visits if x[2]), key=lambda x: x[2][0].start)
+        fights = [f for *_, fs in visits for f in fs]
+        if not fights:
+            return None
+        f = merge(fights)
+        si = visits[-1][0]
+        s = Session(fights[0].start)
+        s.end = fights[-1].end
+        s.kills = len(f.kills)
+        s.xp = f.xp
+        spans = [p.visit_span(a, b) for a, b, _ in visits]
+        s.loot = [x for a, b, _ in visits for x in p.sessions[a].loot if p.visit_span(a, b)[0] <= x[0] <= p.visit_span(a, b)[1]]
+        s.zones = list(dict.fromkeys(p.visit_zone(a, b) for a, b, _ in visits))
+        self.scope = (fights, f, False)
+        self._visits = visits
+        return self.dashboard(f, fights, False, s, sum(b - a for a, b in spans))
+
     def snapshot_all(self):
         """Every fight in the log as one view; the session-only tiles use totals over all sessions."""
         p = self.parser
         fights = p.fights + ([p.fight] if p.fight else [])
         if not fights:
             return None
-        key = (len(fights), fights[-1].end)
+        key = (len(fights), fights[-1].end, self.view[0])
         if getattr(self, '_all_key', None) == key:
             self.scope = (fights, self._all, False)
             return self._all_snap
@@ -789,6 +838,48 @@ class App:
                               enumerate(zip(p.dps_series(f), p.my_series(f)))],
                      'DPS over the fight  ·  5 s steps')
             loot = [x for x in s.loot if f.start <= x[0] <= f.end + FIGHT_GAP + 30]
+        elif v[0] in ('v', 'z'):
+            visits = self._visits
+            zone = s.zones[0] if len(s.zones) == 1 else v[1]
+            if v[0] == 'v':
+                a, b = p.visit_span(v[1], v[2])
+                title = f'{zone}  ·  {fmt_t(a, "%a %b %d %H:%M")}'
+                sub = f'zone visit  ·  {fmt_t(a, "%H:%M")} – {fmt_t(b, "%H:%M")}  ·  {played} here  ·  {plural(len(fights), "fight")}'
+            else:
+                title = f'Zone  ·  {zone}'
+                sub = (f'{plural(len(visits), "visit")}  ·  {played} here  ·  {plural(len(fights), "fight")}'
+                       + (f'  ·  {", ".join(s.zones)}' if len(s.zones) > 1 else ''))
+            idx = {id(x): i for i, x in enumerate(p.fights)}
+            if v[0] == 'z' and len(visits) > 1:   # one bar per visit
+                pts = []
+                for a, b, fs in visits:
+                    t = max(1, sum(x.duration for x in fs))
+                    me_d = sum(p.my_damage(x) for x in fs)
+                    pts.append((fmt_t(p.visit_span(a, b)[0], '%a %b %d  %H:%M'), me_d / t,
+                                (sum(p.fight_damage(x) for x in fs) - me_d) / t, f'v{a}_{b}'))
+                chart = ('bars', pts, 'DPS per visit', 'click a bar to open the visit')
+            else:
+                chart = ('bars', [(f'{fmt_t(x.start, "%H:%M")}  {p.fight_title(x)}', p.my_damage(x) / x.duration,
+                                   (p.fight_damage(x) - p.my_damage(x)) / x.duration,
+                                   f'f{idx[id(x)]}' if id(x) in idx else None) for x in fights],
+                         'DPS per fight', 'click a bar to open the fight')
+            loot = s.loot
+        elif v[0] == 'zones':
+            title = f'Zones  ·  since {fmt_t(s.start, "%a %b %d %Y")}'
+            groups = {}
+            for z, visits in p.zone_visits().items():
+                groups.setdefault(zone_base(z), []).extend(visits)
+            pts = []
+            for base, visits in groups.items():
+                fs = [x for a, b in visits for x in p.visit_fights(a, b)]
+                t = max(1, sum(x.duration for x in fs))
+                me_d = sum(p.my_damage(x) for x in fs)
+                key = next((i for i, zv in self.zone_ids.items() if zv == (base, True)), None)
+                pts.append((base, me_d / t, (sum(p.fight_damage(x) for x in fs) - me_d) / t, key, t))
+            pts = [x[:4] for x in sorted(pts, key=lambda x: -x[4])[:40]]
+            sub = f'{plural(len(groups), "zone")}  ·  {played} played  ·  {plural(len(fights), "fight")}  ·  most combat time first'
+            chart = ('bars', pts, 'DPS per zone', 'click a bar to open the zone')
+            loot = s.loot
         elif v[0] == 'all':
             title = f'All sessions  ·  since {fmt_t(s.start, "%a %b %d %Y")}'
             sessions = [x for x in p.sessions if x.fights]
@@ -823,9 +914,11 @@ class App:
             'taken': (short(taken), f'you {short(me[5]) if me else 0}'),
             'top_hit': (f'{top[0]:,}' if top else '—', f'{top[1]} · {top[2]}' if top else ''),
             'mobs': (str(f.mobs if is_fight else len(f.kills)), 'this fight' if is_fight else 'killed'),
-            'xp': (f'{f.xp:.2f}%', 'this fight' if is_fight else 'all sessions' if v[0] == 'all' else 'this session'),
-            'xp_hr': (f'{s.xp / hours:.1f}%' if hours >= 0.1 else '—', 'played-time rate' if v[0] == 'all' else 'session rate'),
-            'plat': (f'{s.copper / 1000:,.1f}', 'looted, all sessions' if v[0] == 'all' else 'looted this session'),
+            'xp': (f'{f.xp:.2f}%', 'this fight' if is_fight else 'all sessions' if v[0] in ('all', 'zones')
+                   else 'in this zone' if v[0] in ('v', 'z') else 'this session'),
+            'xp_hr': (f'{s.xp / hours:.1f}%' if hours >= 0.1 else '—', 'played-time rate' if v[0] in ('all', 'zones')
+                      else 'time-in-zone rate' if v[0] in ('v', 'z') else 'session rate'),
+            'plat': (f'{s.copper / 1000:,.1f}', 'looted, all sessions' if v[0] in ('all', 'zones') else 'looted this session'),
             'avoid': self.avoid_tile(p.avoidance(f, p.me)),
         }
         ab, av = p.all_abilities(f), p.all_avoidance(f)
@@ -914,11 +1007,20 @@ class App:
             path = [('All sessions', 'all'), ('Current session', None)]
         elif v[0] == 'all':
             path = [('All sessions', None)]
+        elif v[0] == 'zones':
+            path = [('All sessions', 'all'), ('Zones', None)]
+        elif v[0] == 'z':
+            base = zone_base(v[1])
+            up = [] if v[2] or base == v[1] else [(base, next((i for i, zv in self.zone_ids.items() if zv == (base, True)), None))]
+            path = [('All sessions', 'all'), ('Zones', 'zones'), *[x for x in up if x[1]], (v[1], None)]
         elif v[0] == 's':
             path = [('All sessions', 'all'), (sess(v[1])[0], None)]
+        elif v[0] == 'v':
+            path = [('All sessions', 'all'), sess(v[1]), (p.visit_zone(v[1], v[2]), None)]
         else:
             f = p.fights[v[1]]
-            path = [('All sessions', 'all'), sess(f.sess), (p.fight_title(f), None)]
+            path = [('All sessions', 'all'), sess(f.sess), (p.visit_zone(f.sess, f.visit), f'v{f.sess}_{f.visit}'),
+                    (p.fight_title(f), None)]
         if path == self._crumbs:
             return
         self._crumbs = path
@@ -1008,7 +1110,8 @@ class App:
         taken = p.damage_taken(f, player)
         n_fights = len(fights) if not mob else sum(1 for x in fights if any(mob in k[:2] for k in x.edges))
         where = {'live': 'current fight', 'cur': 'current session', 'all': 'all sessions',
-                 's': 'selected session', 'f': 'selected fight'}[self.view[0]]
+                 's': 'selected session', 'f': 'selected fight', 'v': 'selected zone visit', 'z': 'selected zone',
+                 'zones': 'all sessions'}[self.view[0]]
         avoid = self.avoid_tile(inc)
         stats = {
             'dmg': (short(r[1]), plural(sum(a[2] for a in abilities), 'hit')),
@@ -1059,12 +1162,48 @@ class App:
             log.exception('UI update failed')
         self.root.after(1000, self.tick)   # always reschedule, or the dashboard would freeze
 
+    def _fill_zones(self, zones):
+        """Zones pin: a row per base zone (all its instances together), instances under it; most time first."""
+        tv, ids = self.side, {v: k for k, v in self.zone_ids.items()}
+        groups = {}
+        for z, (t, k) in zones.items():
+            groups.setdefault(zone_base(z), {})[z] = (t, k)
+        def row(parent, key, text, t, k, pos):
+            iid = ids.get(key)
+            if iid is None:
+                iid = ids[key] = f'z{len(self.zone_ids)}'
+                self.zone_ids[iid] = key
+                tv.insert(parent, pos, iid=iid, text=text, tags=('zone',))
+            tv.item(iid, values=(fmt_dur(t), k))
+            tv.move(iid, parent, pos)
+            return iid
+        for pos, (base, members) in enumerate(sorted(groups.items(), key=lambda g: -sum(t for t, _ in g[1].values()))):
+            iid = row('zones', (base, True), base, sum(t for t, _ in members.values()),
+                      sum(k for _, k in members.values()), pos)
+            if len(members) > 1 or base not in members:
+                for j, (z, (t, k)) in enumerate(sorted(members.items(), key=lambda m: -m[1][0])):
+                    row(iid, (z, False), z, t, k, j)
+
     def _tick(self):
         p = self.parser
         if p:
             with self.lock:
-                new_f = [(i, f.sess, fmt_t(f.start, '%H:%M'), fmt_dur(f.duration), f.mobs, p.fight_title(f))
+                new_f = [(i, f.sess, f.visit, fmt_t(f.start, '%H:%M'), fmt_dur(f.duration), f.mobs, p.fight_title(f))
                          for i, f in enumerate(p.fights[self.n_fights:], self.n_fights)]
+                visits = {}   # (session, visit) -> (row text, length, kills), for visits whose rows change
+                for _, si, vi, *_ in new_f:
+                    if (si, vi) not in visits and si >= 0:
+                        a, b = p.visit_span(si, vi)
+                        visits[si, vi] = (f'{fmt_t(a, "%H:%M")}  {p.visit_zone(si, vi)}', fmt_dur(b - a),
+                                          sum(len(x.kills) for x in p.sessions[si].fights if x.visit == vi))
+                zkey = len(p.fights)
+                zones = None
+                if zkey != getattr(self, '_zone_key', None):
+                    self._zone_key, zones = zkey, {}
+                    for z, vs in p.zone_visits().items():
+                        t = sum(b - a for a, b in (p.visit_span(*x) for x in vs))
+                        k = sum(len(x.kills) for x in p.fights if x.sess >= 0 and (x.sess, x.visit) in vs)
+                        zones[z] = (t, k)
                 first = max(self.n_sess - 1, 0)
                 last = len(p.sessions) - 1
                 new_s = [(i, fmt_t(s.start, '%a %b %d  %H:%M'), fmt_dur(s.end - s.start), s.kills,
@@ -1083,10 +1222,19 @@ class App:
                 elif self.side.exists(iid):
                     self.side.item(iid, values=(length, kills))
                 else:
-                    self.side.insert('', 3, iid=iid, text=when, values=(length, kills), tags=('session',))
+                    self.side.insert('', len(PINS), iid=iid, text=when, values=(length, kills), tags=('session',))
             self.n_sess = first + len(new_s)
-            for i, si, when, length, mobs, title in new_f:
-                self.side.insert(f's{si}', 0, iid=f'f{i}', text=f'{when}  {title}', values=(length, mobs))
+            for (si, vi), (text, length, kills) in visits.items():   # zone visit rows between session and fights
+                iid = f'v{si}_{vi}'
+                if self.side.exists(iid):
+                    self.side.item(iid, values=(length, kills))
+                elif self.side.exists(f's{si}'):
+                    self.side.insert(f's{si}', 0, iid=iid, text=text, values=(length, kills), tags=('visit',))
+            for i, si, vi, when, length, mobs, title in new_f:
+                parent = f'v{si}_{vi}' if self.side.exists(f'v{si}_{vi}') else f's{si}'
+                self.side.insert(parent, 0, iid=f'f{i}', text=f'{when}  {title}', values=(length, mobs))
+            if zones is not None:
+                self._fill_zones(zones)
             self.n_fights += len(new_f)
             if self.overlay:
                 self.overlay.me, self.overlay.icon = p.me, self.icons.get

@@ -15,7 +15,13 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
 
 - **Dashboard**: current fight, current session or all sessions, stat tiles (right-click to
   pick), sidebar of every session and fight in the log, and a breadcrumb back up from a fight
-  to its session and all sessions. The **Overview** tab charts it, and every chart drills down
+  to its zone visit, session and all sessions.
+  - **Zone visits**: each session's fights are grouped by the zone they happened in. Every
+    zone-in starts a new visit, so leaving and coming back later shows as two rows; dying and
+    zoning back into the same zone stays one visit.
+  - **Zones**: every zone with all its visits added up, most time first, instances (Group,
+    Solo, Awakened, Adaptive, Refined...) listed under their base zone. Its chart shows DPS
+    per zone, and a zone's chart shows DPS per visit; click a bar to open it. The **Overview** tab charts it, and every chart drills down
   (hover any bar for its numbers):
   - **Timeline**: your DPS stacked under the rest of the group's, over the fight in 5 s steps,
     per fight in a session or per session overall. Click a bar to open that fight or session.
