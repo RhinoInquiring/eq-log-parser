@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import time
+import webbrowser
 import tkinter as tk
 from datetime import datetime
 from tkinter import filedialog, ttk
@@ -17,9 +18,10 @@ from eqlog import FIGHT_GAP, STEP, Parser, Session, merge, player_from_path
 from icons import Icons
 import epic
 import quests
+import update
 from overlay import CustomizeWindow, EpicOverlay, Overlay, QuestOverlay, load_cfg, save_cfg, short
 
-__version__ = '0.4.0'
+__version__ = '0.5.0'
 LOG_DIR = r'D:\EverQuest Legends\Logs'
 BREAK_COLS = ('Damage', 'DPS', '%', 'Hits', 'Max', 'Crit %', 'Avg', 'Proc %', 'Healing', 'Taken')
 BREAK_W = (85, 60, 45, 50, 65, 55, 60, 55, 75, 75)
@@ -416,7 +418,7 @@ class App:
         sections.pack(fill='both', expand=True)
         # app controls sit on the right of the section tab row
         ctl = ttk.Frame(root)
-        ctl.place(relx=1.0, x=-10, y=6, anchor='ne')
+        ctl.place(in_=sections, relx=1.0, x=-10, y=6, anchor='ne')   # follows the tab row below the update banner
         self.show_dps, self.show_epic, self.show_quest = (tk.BooleanVar(value=False) for _ in range(3))
         self.click_through = tk.BooleanVar(value=False)
         ov = ttk.Menubutton(ctl, text='Overlays')
@@ -433,6 +435,10 @@ class App:
         ov.pack(side='left')
         ttk.Button(ctl, text='Open log…', command=self.open).pack(side='left', padx=(6, 0))
         ttk.Button(ctl, text='App logs', command=lambda: os.startfile(applog.LOG_DIR)).pack(side='left', padx=(6, 0))
+        self.sections = sections
+        self.banner = None
+        if load_cfg().get('update_check', True):   # set "update_check": false in the settings file to turn off
+            root.after(3000, self.check_update)
         combat = ttk.Frame(sections)
         sections.add(combat, text='Combat')
         self.quest_tab = quests.QuestTab(sections, self.progress, self.quests_changed)
@@ -1161,6 +1167,52 @@ class App:
         except Exception:
             log.exception('UI update failed')
         self.root.after(1000, self.tick)   # always reschedule, or the dashboard would freeze
+
+    # ---- new release on GitHub ----
+    UPDATE_EVERY = 6 * 3600 * 1000   # while the app stays open, check again every 6 h
+
+    def check_update(self):
+        def run():
+            got = update.latest()
+            if got and update.newer(got[0], __version__) and got[0] != load_cfg().get('skip_version'):
+                self.root.after(0, lambda: self.show_update(*got))
+        threading.Thread(target=run, daemon=True).start()
+        self.root.after(self.UPDATE_EVERY, self.check_update)
+
+    def show_update(self, tag, title, page, exe):
+        """Gold banner across the top of the window until downloaded, put off or skipped."""
+        if self.banner:
+            self.banner.destroy()
+        gold, ink = ACCENT, '#1b1d23'
+        b = self.banner = tk.Frame(self.root, bg=gold, padx=14, pady=8)
+        b.pack(side='top', fill='x', before=self.sections)
+        tk.Label(b, text='↑', bg=gold, fg=ink, font=(FONT, 18, 'bold')).pack(side='left', padx=(0, 10))
+        text = tk.Frame(b, bg=gold)
+        text.pack(side='left')
+        tk.Label(text, text=f'A new version is available: {tag.lstrip("v")}  (you have {__version__})', bg=gold, fg=ink,
+                 font=(FONT, 11, 'bold')).pack(anchor='w')
+        notes = title.split('—', 1)[-1].strip() if '—' in title else title
+        tk.Label(text, text=f'{notes}  ·  download it, close this app, and replace your old exe with the new one',
+                 bg=gold, fg=ink, font=(FONT, 9)).pack(anchor='w')
+
+        def button(label, cmd, primary=False):
+            w = tk.Label(b, text=label, bg=ink if primary else gold, fg=gold if primary else ink, cursor='hand2',
+                         font=(FONT, 10, 'bold' if primary else 'normal'), padx=14, pady=4,
+                         relief='flat', bd=0 if primary else 1, highlightthickness=0 if primary else 1,
+                         highlightbackground=ink)
+            w.pack(side='right', padx=(8, 0))
+            w.bind('<Button-1>', lambda e: cmd())
+        def skip():
+            cfg = load_cfg()
+            cfg['skip_version'] = tag
+            save_cfg(cfg)
+            b.destroy()
+        button('Skip this version', skip)
+        button('Later', b.destroy)
+        button("What's new", lambda: webbrowser.open(page))
+        button('Download', lambda: webbrowser.open(exe), primary=True)
+        log.info('Update available: %s (running %s)', tag, __version__)
+        self.root.bell()
 
     def _fill_zones(self, zones):
         """Zones pin: a row per base zone (all its instances together), instances under it; most time first."""

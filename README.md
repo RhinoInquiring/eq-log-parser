@@ -104,6 +104,10 @@ Windows SmartScreen may warn on first run because the exe is unsigned: **More in
 
 - Settings: `%USERPROFILE%\.eq-log-parser.json` (overlay layout, tiles; add
   `"log_level": "DEBUG"` for more detail)
+- Update check: at startup (and every 6 h while open) the app asks GitHub for the newest
+  release and shows a gold banner when there is one, with Download, What's new, Later and
+  Skip this version. Only a plain request to api.github.com is sent. Turn it off with
+  `"update_check": false` in the settings file.
 - App log (**App logs** button): `%LOCALAPPDATA%\EQ Log Parser\logs\app.log` for the exe,
   `logs\app.log` from source. The status bar at the bottom shows an error count when errors occur; click it to open the folder.
 
