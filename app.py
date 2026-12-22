@@ -689,7 +689,7 @@ class App:
         game_dir = os.path.dirname(os.path.dirname(os.path.abspath(path)))   # <game>/Logs/eqlog_*.txt
         self.icons = Icons(game_dir)
         self.quest_tab.item_icon = self.icons.item_icon
-        self.db_tab.icon = self.icons.item_named
+        self.db_tab.icon, self.db_tab.item_id = self.icons.item_named, self.icons.item_id
         name_server = os.path.basename(path)[6:-4]                          # eqlog_<Name>_<server>.txt
         self.inventory = epic.Inventory(game_dir, name_server)
         self.exports = quests.Exports(game_dir, name_server)

@@ -9,8 +9,10 @@ from urllib.parse import quote_plus
 
 import mobdb
 
-# by name: the sites number items their own way, not by the game's item ids
+# by name: these number items their own way, not by the game's item ids as Lucy does
 SITES = {'EQ Legends wiki': 'https://eqlwiki.com/index.php?search=', 'Allakhazam': 'https://everquest.allakhazam.com/db/search?q='}
+LUCY = 'https://lucy.allakhazam.com/item.html?id='
+LEGENDS_IDS = 150000   # ids from here up look like items made for Legends, which Lucy (original EverQuest) lacks
 REDRAW = 5   # s between redraws while you play, so rows do not jump around during a fight
 
 
@@ -54,7 +56,8 @@ class DatabaseTab:
         self.group = None    # (mode, size) button chosen, kept from zone to zone; None = every version
         self.versions = {}   # base zone -> {version key: [visits, kills]}
         self.buttons = None  # what the version buttons were drawn for
-        self.icon = lambda item: ''   # set by the app once the game's icons are found
+        self.icon = lambda item: ''   # these two are set by the app once the game's folder is known
+        self.item_id = lambda item: None
         self.frame = ttk.Frame(parent)
         body = ttk.PanedWindow(self.frame, orient='horizontal')
         body.pack(fill='both', expand=True)
@@ -240,10 +243,16 @@ class DatabaseTab:
         for site in SITES:
             menu.add_command(label=f'Look up on {site}', command=lambda site=site: webbrowser.open(lookup_url(site, name)))
 
+    def _item_links(self, menu, name):
+        self._links(menu, name)
+        n = self.item_id(name)
+        if n and n < LEGENDS_IDS:
+            menu.add_command(label='Open on Lucy', command=lambda: webbrowser.open(f'{LUCY}{n}'))
+
     def item_menu(self, e):
         def build(iid, menu):
             if self.items.tag_has('item', iid):
-                self._links(menu, iid)
+                self._item_links(menu, iid)
         self._menu(self.items, e, build)
 
     def mob_menu(self, e):
@@ -268,7 +277,7 @@ class DatabaseTab:
     def enc_menu(self, e):
         def build(iid, menu):
             if self.encs.tag_has('item', iid):
-                return self._links(menu, self.encs.item(iid, 'text').strip())
+                return self._item_links(menu, self.encs.item(iid, 'text').strip())
             enc = next((x for x in self.data['encounters'] if iid == 'e' + '|'.join(sorted(x['keys']))), None)
             if enc:
                 menu.add_command(label='Rename…', command=lambda: self.rename(enc))

@@ -35,6 +35,7 @@ class Icons:
         self._sheets, self._imgs, self._by_name = {}, {}, {}
         self._items = {}            # lowercase item name -> icon number, from the wiki; filled on first use
         self._own, self._own_stamp, self._own_checked = {}, None, 0   # the same from the game's loot filter files
+        self._ids = {}              # lowercase item name -> the game's item ids seen for it
         self.game_dir = game_dir
 
     def load_spells(self):
@@ -107,31 +108,49 @@ class Icons:
             self._imgs[key] = img
         return img
 
-    def _read_filters(self):
+    def _read_game_files(self):
         """userdata/LF_<character>_<server>.ini lists each item you set a loot filter on, with its icon:
-        ITEM_ID^FILTER_ID^ICON_ID^ITEM_NAME. Looked at again every few seconds, read again when one changed."""
+        ITEM_ID^FILTER_ID^ICON_ID^ITEM_NAME. '/outputfile inventory' lists what you carry: Location, Name, ID, ...
+        Looked at again every few seconds, read again when one changed."""
         if time.monotonic() - self._own_checked < 5:
             return
         try:
-            files = sorted(glob.glob(os.path.join(glob.escape(self.game_dir), 'userdata', 'LF_*.ini')))
-            stamp = [(f, os.path.getmtime(f)) for f in files]
+            game = glob.escape(self.game_dir)
+            files = sorted(glob.glob(os.path.join(game, 'userdata', 'LF_*.ini')))
+            bags = sorted(glob.glob(os.path.join(game, '*-Inventory.txt')))
+            stamp = [(f, os.path.getmtime(f)) for f in files + bags]
             if stamp != self._own_stamp:
-                own = {}
+                own, ids = {}, {}
                 for f in files:
                     with open(f, encoding='utf-8', errors='replace') as fh:
                         for ln in fh:
                             p = ln.rstrip().split('^', 3)
-                            if len(p) == 4 and p[2].isdigit() and int(p[2]) >= 500:   # skips the header line
-                                own[PLUS.sub('', p[3]).lower()] = int(p[2])
-                self._own, self._own_stamp = own, stamp
+                            if len(p) == 4 and p[0].isdigit():   # skips the header line
+                                name = PLUS.sub('', p[3]).lower()
+                                ids.setdefault(name, set()).add(int(p[0]))
+                                if p[2].isdigit() and int(p[2]) >= 500:
+                                    own[name] = int(p[2])
+                for f in bags:
+                    with open(f, encoding='utf-8', errors='replace') as fh:
+                        for ln in fh:
+                            p = ln.split('\t')
+                            if len(p) > 2 and p[2].isdigit() and int(p[2]):   # 0 = empty slot
+                                ids.setdefault(PLUS.sub('', p[1]).lower(), set()).add(int(p[2]))
+                self._own, self._ids, self._own_stamp = own, ids, stamp
         except OSError:   # the game may be writing it: keep what we had, try again next time
-            log.warning('Cannot read the loot filter files in %s', self.game_dir, exc_info=True)
+            log.warning('Cannot read the loot filter / inventory files in %s', self.game_dir, exc_info=True)
         self._own_checked = time.monotonic()
+
+    def item_id(self, name):
+        """The game's id for an item, or None: not in your loot filter or inventory files, or several share the name."""
+        self._read_game_files()
+        ids = self._ids.get(PLUS.sub('', name).lower(), ())
+        return next(iter(ids)) if len(ids) == 1 else None
 
     def item_named(self, name, size=18):
         """Icon of an item by name (any '+3' or '(Exaltation)' ignored), or ''. The game's own number wins over the
         wiki's; a spell scroll with neither gets its spell's icon. Main (Tk) thread only."""
-        self._read_filters()
+        self._read_game_files()
         if not self._items:
             for ln in icon_data.DATA.strip().splitlines():
                 icon, names = ln.split('\t')
