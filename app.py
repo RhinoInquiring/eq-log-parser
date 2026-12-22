@@ -3,6 +3,7 @@ browsable from the sidebar, plus the in-game overlay. Usage: pyw app.py [logfile
 import glob
 import re
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -16,7 +17,9 @@ from applog import log
 from charts import REST, TAKEN, YOU, BarList, Timeline
 from eqlog import FIGHT_GAP, STEP, Parser, Session, merge, player_from_path
 from icons import Icons
+import dbtab
 import epic
+import mobdb
 import quests
 import update
 from overlay import CustomizeWindow, EpicOverlay, Overlay, QuestOverlay, load_cfg, save_cfg, short
@@ -397,6 +400,11 @@ class App:
         self.epic, self.inventory, self.custom, self.quest_ov = None, None, None, None
         self.progress = quests.Progress()
         self.lock = threading.Lock()
+        self.db = self.recorder = None   # mob database; None if its file cannot be used
+        try:
+            self.db = mobdb.connect()
+        except sqlite3.Error:
+            log.exception('Cannot open the mob database %s', mobdb.DB)
         self.view = ('live',)
         self.tiles_on = load_cfg().get('tiles', DEFAULT_TILES)
         root.title(f'EQ Legends Log Parser {__version__}')
@@ -414,7 +422,7 @@ class App:
         self.errs.pack(side='right', padx=(0, 14))
         self.errs.bind('<Button-1>', lambda e: os.startfile(applog.LOG_DIR))
 
-        sections = ttk.Notebook(root, style='Section.TNotebook')   # top level: Combat | Quests
+        sections = ttk.Notebook(root, style='Section.TNotebook')   # top level: Combat | Quests | Database
         sections.pack(fill='both', expand=True)
         # app controls sit on the right of the section tab row
         ctl = ttk.Frame(root)
@@ -443,6 +451,8 @@ class App:
         sections.add(combat, text='Combat')
         self.quest_tab = quests.QuestTab(sections, self.progress, self.quests_changed)
         sections.add(self.quest_tab.frame, text='Quests')
+        self.db_tab = dbtab.DatabaseTab(sections, make_tree, self.lock)
+        sections.add(self.db_tab.frame, text='Database')
         body = ttk.PanedWindow(combat, orient='horizontal')
         body.pack(fill='both', expand=True)
         fr, self.side = make_tree(body, ('Length', 'Kills'), (60, 45), ('Sessions & fights', 235))
@@ -630,8 +640,8 @@ class App:
         counts, names = dict(inv.counts), dict(inv.names)
         since = inv.mtime or 0
         for s in reversed(self.parser.sessions):
-            for t, item, _ in s.loot:
-                if t > since:
+            for t, item, _, _, kept in s.loot:
+                if kept and t > since:
                     k = epic.item_key(item)
                     counts[k] = counts.get(k, 0) + 1
                     names.setdefault(k, item)
@@ -647,7 +657,7 @@ class App:
         have = set(inv.keys)
         zone = None
         for s in reversed(p.sessions):
-            have.update(epic.item_key(item) for t, item, _ in s.loot if t > since)
+            have.update(epic.item_key(item) for t, item, _, _, kept in s.loot if kept and t > since)
             if zone is None and s.zones:
                 zone = s.zones[-1]
             if s.end < since and zone:
@@ -686,9 +696,11 @@ class App:
         self.zone_ids, self._zone_key = {}, None
         self.view = ('live',)
         self.stop = threading.Event()
-        threading.Thread(target=self.read, args=(path, self.parser, self.stop), daemon=True).start()
+        with self.lock:
+            self.recorder = self.db and mobdb.Recorder(self.db, self.parser, name_server)
+        threading.Thread(target=self.read, args=(path, self.parser, self.stop, self.recorder), daemon=True).start()
 
-    def read(self, path, parser, stop):
+    def read(self, path, parser, stop, rec):
         """Read the whole log, then keep tailing it for live play."""
         buf, bad, t0 = '', 0, time.perf_counter()
         try:
@@ -701,6 +713,8 @@ class App:
                 chunk = fh.read(1 << 20)
                 if not chunk:
                     if not parser.live:
+                        with self.lock:
+                            rec = self.save_db(rec)
                         parser.live = True
                         log.info('Loaded %s lines: %d fights, %d sessions in %.1f s; now following live',
                                  f'{parser.lines:,}', len(parser.fights), len(parser.sessions),
@@ -717,15 +731,34 @@ class App:
                 lines = (buf + chunk).split('\n')
                 buf = lines.pop()
                 with self.lock:
+                    if stop.is_set():   # another log was opened meanwhile
+                        return
                     for ln in lines:
                         try:
                             parser.feed(ln)
+                            if rec:
+                                rec.feed(ln)
+                        except sqlite3.Error:
+                            log.exception('Mob database error; not recording until the app is restarted')
+                            rec = None
                         except Exception:
                             bad += 1
                             if bad <= 20:
                                 log.exception('Could not parse line: %r', ln[:300])
                             elif bad == 21:
                                 log.error('More lines failed to parse; not logging further ones')
+                    if parser.live:
+                        rec = self.save_db(rec)
+
+    def save_db(self, rec):
+        """Commit what the recorder added (under the lock). Returns it, or None once the database fails."""
+        try:
+            if rec:
+                self.db.commit()
+            return rec
+        except sqlite3.Error:
+            log.exception('Cannot save the mob database; not recording until the app is restarted')
+            return None
 
     def now(self):
         p = self.parser
@@ -976,7 +1009,9 @@ class App:
                     tv.insert(gid, 'end', text='  ' + row[0], values=(
                         f'{n:,}', f'{100 * a["hits"] / n:.1f}', *(f'{100 * a[k] / n:.1f}' for k in AVOIDED)))
         self.loot.delete('1.0', 'end')
-        self.loot.insert('end', '\n'.join(f'{fmt_t(t)}  {item}  —  {corpse}' for t, item, corpse in loot)
+        self.loot.insert('end', '\n'.join(
+            f'{fmt_t(t)}  {f"{n} × " if n > 1 else ""}{item}  —  {src}{"" if kept else "  (not kept)"}'
+            for t, item, src, n, kept in loot)
                          or 'No loot.')
         self.refresh_review()
 
@@ -1309,6 +1344,8 @@ class App:
             if self.quest_ov:
                 self.quest_ov.exports, self.quest_ov.bag = self.exports, self.bag
                 self.quest_ov.update(qd)
+            if self.recorder and is_live:
+                self.db_tab.update(self.db, self.recorder.changes)
             if self.view[0] in ('live', 'cur') or not hasattr(self, '_shown'):
                 self.refresh()
                 self._shown = True

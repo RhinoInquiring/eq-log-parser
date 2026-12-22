@@ -65,6 +65,15 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   game's inventory export (type `/outputfile inventory` in game) plus anything looted since.
   Right-click for all zones, only your classes, hiding collected items, or picking classes.
   Checklist from the [EQ Legends wiki](https://eqlwiki.com/Epic_1.0_Checklist_by_Zones).
+- **Database tab**: every mob you killed and item you looted, by zone and version of the zone (open world, instance,
+  dungeon crawl, raid; Solo / Group; difficulty). It fills itself while you play, and keeps what it has when the log
+  is deleted.
+  - **Mobs**: level (from `/con`), kills, drops per kill, and in how many visits each was there. A named is one `/con`
+    calls "a rare creature", or a proper name that dies at most 3 times a visit.
+  - **Encounters**: bosses that share a chest (named kills at most 90 s apart before you loot it) and what it held.
+  - **Items** and **Visits**. Right-click a mob, encounter or visit to correct it. A dungeon crawl is only recognised
+    once completed; tag one you left early yourself.
+  - Saved in `.eq-log-parser.db` in your user folder.
 - **Quests tab + quest tracker**: step-by-step walkthroughs of every class's Epic 1.0 and the
   Crusader's Tests, with progress saved per character. Click a step to check it off. The
   quest tracker overlay shows either the current and next step or the full walkthrough;
@@ -111,4 +120,4 @@ Windows SmartScreen may warn on first run because the exe is unsigned: **More in
 - App log (**App logs** button): `%LOCALAPPDATA%\EQ Log Parser\logs\app.log` for the exe,
   `logs\app.log` from source. The status bar at the bottom shows an error count when errors occur; click it to open the folder.
 
-Self-test: `py -3.13 eqlog.py` (prints `ok`).
+Self-tests: `py -3.13 eqlog.py` and `py -3.13 mobdb.py` (each prints `ok`).

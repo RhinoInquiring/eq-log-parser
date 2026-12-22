@@ -44,7 +44,10 @@ RE_LEVEL = re.compile(r'Welcome to level (\d+)!')
 RE_COIN = re.compile(r'^You receive (.+?) (?:from the corpse|as your split)\.$')
 RE_COINS = re.compile(r'(\d+) (platinum|gold|silver|copper)')
 COPPER = {'platinum': 1000, 'gold': 100, 'silver': 10, 'copper': 1}
-RE_LOOT = re.compile(r"^--You have looted (?:an? |\d+ )?(.+?) from (.+?)'s corpse\.--$")
+# '--You have looted a X from a gnoll's corpse.--' (kept), 'You looted 2 X from a gnoll's corpse and sold it for ...',
+# '... and stored it in your currency', '... to create a X +1'; chests: 'from Chest .--', 'from Reward Chest and sold ...'
+RE_LOOT = re.compile(r"^(--You have|You) looted (?:an? |(\d+) )?(.+?) from (.+?)(?:'s corpse)?\s*"
+                     r"(?:\.--|and (?:sold|stored|merged) .*|to create .*)$")
 RE_WHO = re.compile(r'^\[\d+ ([A-Z]{3}(?:/[A-Z]{3})*)\] (\S+) ')   # /who: '[55 SHD/MNK/SHM] Name (Race) ...'
 RE_STANCE = re.compile(r'^You assume an? (.+?) stance\.$')
 RE_INVOKE = re.compile(r'^You begin reciting the (.+?) invocation\.$')   # no 'done' line: this is the switch
@@ -256,9 +259,9 @@ class Parser:
         elif msg.startswith('You receive'):
             if m := RE_COIN.match(msg):
                 s.copper += sum(int(n) * COPPER[c] for n, c in RE_COINS.findall(m[1]))
-        elif msg.startswith('--You have looted'):
-            if m := RE_LOOT.match(msg):
-                s.loot.append((t, m[1], m[2]))
+        elif msg.startswith(('--You have looted', 'You looted')):
+            if m := RE_LOOT.match(msg):   # kept = in your bags: not auto-sold, stored or merged into another item
+                s.loot.append((t, m[3], m[4], int(m[2] or 1), m[1] != 'You'))
         elif msg.startswith('You assume a'):
             if m := RE_STANCE.match(msg):
                 self.stance = m[1].capitalize()
@@ -727,7 +730,14 @@ if __name__ == '__main__':
     assert p.dps_series(f) == [(94 + 207) / 5, (248 + 162 + 482) / 5]
     s = p.sessions[0]
     assert (s.zones, s.kills, s.xp, s.copper, s.levels, len(s.fights)) == (['The Hole'], 1, 0.208, 4966, [50], 2)
-    assert s.loot[0][1:] == ('Drolvarg Pelt', 'a drolvarg sentry')
+    assert s.loot[0][1:] == ('Drolvarg Pelt', 'a drolvarg sentry', 1, True)
+    for ln, want in (
+            ("You looted 2 Wax Flower from froglok dar knight's corpse and sold it for 2 gold.", ('2', 'Wax Flower', 'froglok dar knight')),
+            ("You looted a Mote of Major Potential from a rat's corpse and stored it in your currency", (None, 'Mote of Major Potential', 'a rat')),
+            ("You looted a Nautilus Shield from Amygdalan warrior's corpse to create a Nautilus Shield +3", (None, 'Nautilus Shield', 'Amygdalan warrior')),
+            ('--You have looted 2 Dragon Meat from Chest .--', ('2', 'Dragon Meat', 'Chest')),
+            ("You looted a Sha's Rod from Reward Chest and sold it for free.", (None, "Sha's Rod", 'Reward Chest'))):
+        assert RE_LOOT.match(ln).groups()[1:] == want, (ln, RE_LOOT.match(ln).groups())
     assert [f.visit for f in s.fights] == [0, 0] and p.zone_visits() == {'The Hole': [(0, 0)]}
     assert p.classes == ['SHD', 'MNK', 'SHM'], p.classes
     m = merge(s.fights)
