@@ -1,4 +1,5 @@
-"""Rebuild icon_data.py: item name -> icon number, from every item page on eqlwiki.com (its lucy_img_ID).
+"""Rebuild icon_data.py: item name -> icon number, from every item page on eqlwiki.com (its lucy_img_ID),
+and of the redirects to it ('Bone Key' -> 'A Bone Key').
 
 Usage: py tools/build_icons.py
 About 400 requests to the wiki API, one at a time; takes a few minutes.
@@ -31,6 +32,22 @@ def get(params, tries=4):
             time.sleep(5 * (i + 1))
 
 
+def redirects():
+    """{redirect: the item page it leads to}"""
+    out, cont = {}, {}
+    while True:
+        d = get({'action': 'query', 'format': 'json', 'generator': 'embeddedin', 'geititle': 'Template:Itempage',
+                 'geinamespace': 0, 'geilimit': 500, 'prop': 'redirects', 'rdnamespace': 0, 'rdlimit': 'max', **cont})
+        if 'error' in d:
+            sys.exit(f'Wiki API error: {d["error"]}')
+        for p in d.get('query', {}).get('pages', {}).values():
+            out.update({r['title']: p['title'] for r in p.get('redirects', ())})
+        if 'continue' not in d:
+            print(f'{len(out)} redirects')
+            return out
+        cont = d['continue']
+
+
 def fetch():
     """{item name: icon number} of every page that uses the item template."""
     out, pages, cont = {}, 0, {}
@@ -52,9 +69,10 @@ def fetch():
         cont = d['continue']
 
 
-if __name__ == '__main__':
+def write(items):
+    """items: {name: icon number}"""
     by_icon = {}
-    for name, icon in fetch().items():
+    for name, icon in items.items():
         by_icon.setdefault(icon, set()).add(name.lower())
     assert sum(map(len, by_icon.values())) > 10000, 'far fewer items than expected; icon_data.py left as it was'
     with open(OUT, 'w', encoding='utf-8', newline='\n') as fh:
@@ -65,3 +83,11 @@ if __name__ == '__main__':
             fh.write(f'{icon}\t{"|".join(sorted(by_icon[icon]))}\n')
         fh.write('"""\n')
     print('Wrote', OUT)
+
+
+if __name__ == '__main__':
+    items = {k.lower(): v for k, v in fetch().items()}
+    for name, page in redirects().items():
+        if page.lower() in items:
+            items.setdefault(name.lower(), items[page.lower()])
+    write(items)

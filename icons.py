@@ -1,7 +1,9 @@
 """Skill icons from the EQ install: spell icons by spell name, item icons for melee attacks."""
+import glob
 import logging
 import os
 import re
+import time
 
 from PIL import Image, ImageTk
 
@@ -18,6 +20,7 @@ MELEE = {
     'throw': ('item', 736), 'claw': ('item', 738), 'bite': ('item', 744), 'gore': ('item', 770),
     'frenzy': ('spell', 49),
 }
+PLUS = re.compile(r'( \+\d+| \([^)]*\))+$')   # 'Bladestopper +6', 'Bladestopper (Exaltation)'
 RANK = re.compile(r'(?: (?:Rk\. ?)?[IVXL]+| Rk\. ?\w+)$')
 ICON, PER_SHEET, ROW = 40, 36, 6
 log = logging.getLogger('eqparser.icons')
@@ -30,7 +33,8 @@ class Icons:
         self.size = size
         self.spells = {}            # lowercase spell name -> icon index; filled by load_spells()
         self._sheets, self._imgs, self._by_name = {}, {}, {}
-        self._items = {}            # lowercase item name -> icon number; filled on first use
+        self._items = {}            # lowercase item name -> icon number, from the wiki; filled on first use
+        self._own, self._own_stamp, self._own_checked = {}, None, 0   # the same from the game's loot filter files
         self.game_dir = game_dir
 
     def load_spells(self):
@@ -103,16 +107,39 @@ class Icons:
             self._imgs[key] = img
         return img
 
+    def _read_filters(self):
+        """userdata/LF_<character>_<server>.ini lists each item you set a loot filter on, with its icon:
+        ITEM_ID^FILTER_ID^ICON_ID^ITEM_NAME. Looked at again every few seconds, read again when one changed."""
+        if time.monotonic() - self._own_checked < 5:
+            return
+        try:
+            files = sorted(glob.glob(os.path.join(glob.escape(self.game_dir), 'userdata', 'LF_*.ini')))
+            stamp = [(f, os.path.getmtime(f)) for f in files]
+            if stamp != self._own_stamp:
+                own = {}
+                for f in files:
+                    with open(f, encoding='utf-8', errors='replace') as fh:
+                        for ln in fh:
+                            p = ln.rstrip().split('^', 3)
+                            if len(p) == 4 and p[2].isdigit() and int(p[2]) >= 500:   # skips the header line
+                                own[PLUS.sub('', p[3]).lower()] = int(p[2])
+                self._own, self._own_stamp = own, stamp
+        except OSError:   # the game may be writing it: keep what we had, try again next time
+            log.warning('Cannot read the loot filter files in %s', self.game_dir, exc_info=True)
+        self._own_checked = time.monotonic()
+
     def item_named(self, name, size=18):
-        """Icon of an item by name (any '+3' or '(Exaltation)' ignored), or ''. A spell scroll the wiki has no icon for
-        gets its spell's icon. Main (Tk) thread only."""
+        """Icon of an item by name (any '+3' or '(Exaltation)' ignored), or ''. The game's own number wins over the
+        wiki's; a spell scroll with neither gets its spell's icon. Main (Tk) thread only."""
+        self._read_filters()
         if not self._items:
             for ln in icon_data.DATA.strip().splitlines():
                 icon, names = ln.split('\t')
                 self._items.update(dict.fromkeys(names.split('|'), int(icon)))
-        key = re.sub(r'( \+\d+| \([^)]*\))+$', '', name).lower()
-        if key in self._items:
-            return self.item_icon(self._items[key], size)
+        key = PLUS.sub('', name).lower()
+        n = self._own.get(key) or self._items.get(key)
+        if n:
+            return self.item_icon(n, size)
         return self.get(name.split(': ', 1)[1]) if name.startswith(('Spell: ', 'Song: ')) else ''
 
     def class_icon(self, name, size=24):
