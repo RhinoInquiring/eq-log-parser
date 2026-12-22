@@ -100,6 +100,9 @@ def dark_theme(root):
                  font=(FONT, 10))
     st.map('Page.Toolbutton', background=[('selected', PANEL), ('active', LINE)],
            foreground=[('selected', ACCENT), ('active', FG)])
+    st.configure('Version.Toolbutton', background=PANEL, foreground=FG, padding=(10, 3), borderwidth=1, relief='flat',
+                 font=(FONT, 9))
+    st.map('Version.Toolbutton', background=[('selected', SEL), ('active', LINE)], foreground=[('selected', ACCENT)])
     st.configure('CrumbHere.TLabel', foreground=DIM, font=(FONT, 9))
     st.configure('TileSub.TLabel', background=PANEL, foreground=DIM, font=(FONT, 8))
 

@@ -38,16 +38,24 @@ class DatabaseTab:
         self.db, self.lock, self.make_tree = None, lock, make_tree
         self.zone = self.key = self.data = None
         self.stamp, self.drawn = None, 0
-        self.ids = {}        # zone tree iid -> (base zone, version key or None)
+        self.group = None    # (mode, size) button chosen, kept from zone to zone; None = every version
+        self.versions = {}   # base zone -> {version key: [visits, kills]}
+        self.buttons = None  # what the version buttons were drawn for
         self.frame = ttk.Frame(parent)
         body = ttk.PanedWindow(self.frame, orient='horizontal')
         body.pack(fill='both', expand=True)
-        fr, self.zones = make_tree(body, ('Visits', 'Kills'), (50, 55), ('Zones', 300))
+        fr, self.zones = make_tree(body, ('Visits', 'Kills'), (50, 55), ('Zones', 230))
         body.add(fr, weight=0)
         right = ttk.Frame(body, padding=(12, 6))
         body.add(right, weight=1)
-        self.title = ttk.Label(right, style='Title.TLabel', text='Pick a zone')
-        self.title.pack(anchor='w')
+        head = ttk.Frame(right)   # zone name, then a button per version of it
+        head.pack(fill='x')
+        self.title = ttk.Label(head, style='Title.TLabel', text='Pick a zone')
+        self.title.pack(side='left', padx=(0, 14))
+        self.group_bar = ttk.Frame(head)
+        self.group_bar.pack(side='left')
+        self.tier_bar = ttk.Frame(right)   # difficulties, only shown when there is a choice
+        self.group_var, self.tier_var = tk.StringVar(), tk.StringVar()
         self.sub = ttk.Label(right, style='Status.TLabel',
                              text='Every kill, loot and /con in your log, by zone and version. It fills itself as you play.')
         self.sub.pack(anchor='w', pady=(0, 8))
@@ -65,9 +73,9 @@ class DatabaseTab:
             return tv
         pair = ttk.PanedWindow(nb, orient='horizontal')   # mobs | what the picked one dropped
         nb.add(pair, text='Mobs & items')
-        fr, self.mobs = tree(pair, ('Type', 'Level', 'Kills', 'Spawns'), (60, 55, 45, 160), ('Mob', 200))
+        fr, self.mobs = tree(pair, ('Type', 'Level', 'Kills', 'Spawns'), (60, 55, 45, 160), ('Mob', 240))
         pair.add(fr, weight=1)
-        fr, self.items = tree(pair, ('Upgrade', 'Looted', 'Per kill'), (80, 55, 60), ('Items dropped', 180))
+        fr, self.items = tree(pair, ('Looted', 'Per kill'), (55, 60), ('Items dropped', 200))
         pair.add(fr, weight=1)
         self.encs = page('Encounters', ('Clears', 'Looted', 'Upgrade'), (80, 110, 100), ('Encounter', 420))
         self.visits = page('Visits', ('Version', 'Length', 'Kills', 'Looted', 'Counted as'), (230, 70, 60, 60, 140),
@@ -93,34 +101,54 @@ class DatabaseTab:
     def redraw(self):
         with self.lock:
             zones = mobdb.zones(self.db)
-        rows, self.ids = [], {}
-        total = lambda vs, i: sum(n[i] for n in vs.values())
-
-        def add(parent, zone, key, text, n, tag=''):
-            iid = f'{zone}|{key}'
-            self.ids[iid] = (zone, key)
-            rows.append((iid, parent, text, n, tag))
-            return iid
-        for zone, vs in sorted(zones.items(), key=lambda z: z[0].removeprefix('The ').lower()):
-            top = add('', zone, None, zone, (total(vs, 0), total(vs, 1)), 'visit')
-            groups = {}
-            for key, n in vs.items():
-                groups.setdefault(key[:2], {})[key] = n
-            order = list(mobdb.MODES)
-            for (mode, size), g in sorted(groups.items(), key=lambda x: (order.index(x[0][0]), x[0][1])):
-                parent = top
-                if len(g) > 1:   # one row for all its difficulties: the same mobs spawn at each
-                    parent = add(top, zone, (mode, size, None), mobdb.version_name((mode, size, None)), (total(g, 0), total(g, 1)))
-                for key in sorted(g, key=lambda k: k[2]):
-                    add(parent, zone, key, mobdb.version_name(key), g[key])
-        fill(self.zones, rows)
-        self.show()
+        self.versions = zones
+        fill(self.zones, [(z, '', z, [sum(n[i] for n in vs.values()) for i in (0, 1)], '')
+                          for z, vs in sorted(zones.items(), key=lambda z: z[0].removeprefix('The ').lower())])
+        if self.zone:   # the version shown may be gone after a correction
+            self.choose(self.zone, self.group, self.key and self.key[2])
 
     def pick(self):
         sel = self.zones.selection()
-        if sel and self.ids.get(sel[0]) not in (None, (self.zone, self.key)):
-            self.zone, self.key = self.ids[sel[0]]
-            self.show()
+        if sel and sel[0] != self.zone:
+            self.choose(sel[0], self.group)
+
+    def choose(self, zone, group, tier=None):
+        """Show a zone, one version of it (mode, size), or one difficulty of that version."""
+        self.zone = zone
+        tiers = sorted(k[2] for k in self.versions.get(zone, ()) if k[:2] == group)
+        self.group = group if tiers else None
+        self.key = (*group, tier if tier in tiers else None if len(tiers) > 1 else tiers[0]) if tiers else None
+        self.show()
+
+    def draw_buttons(self):
+        """One button per version this zone has been seen in; below them its difficulties, if there are several."""
+        groups = {}
+        for mode, size, tier in self.versions.get(self.zone, ()):
+            groups.setdefault((mode, size), []).append(tier)
+        order = list(mobdb.MODES)
+        groups = {g: sorted(groups[g]) for g in sorted(groups, key=lambda g: (order.index(g[0]), g[1]))}
+        group = self.key and self.key[:2]
+        if (self.zone, groups, group) != self.buttons:
+            self.buttons = (self.zone, groups, group)
+            zone = self.zone
+
+            def row(bar, var, choices):
+                for w in bar.winfo_children():
+                    w.destroy()
+                for text, value, cmd in choices:
+                    ttk.Radiobutton(bar, text=text, value=str(value), variable=var, command=cmd, takefocus=False,
+                                    style='Version.Toolbutton').pack(side='left', padx=(0, 4))
+            row(self.group_bar, self.group_var, [('All', None, lambda: self.choose(zone, None))] + [
+                (' '.join([mobdb.MODES[g[0]], g[1]]).strip(), g, lambda g=g: self.choose(zone, g)) for g in groups])
+            tiers = groups.get(group, [])
+            if len(tiers) > 1:
+                row(self.tier_bar, self.tier_var, [('Any difficulty', None, lambda: self.choose(zone, group))] + [
+                    (mobdb.TIERS[t], t, lambda t=t: self.choose(zone, group, t)) for t in tiers])
+                self.tier_bar.pack(anchor='w', pady=(4, 0), before=self.sub)
+            else:
+                self.tier_bar.pack_forget()
+        self.group_var.set(str(group))
+        self.tier_var.set(str(self.key and self.key[2]))
 
     def show(self):
         if not self.zone or self.db is None:
@@ -128,10 +156,12 @@ class DatabaseTab:
         with self.lock:
             d = self.data = mobdb.view(self.db, self.zone, self.key)
         self.title.config(text=self.zone)
+        self.draw_buttons()
         items = {x[0] for rows in (*(m['drops'] for m in d['mobs']), *d['chests'].values()) for x in rows}
+        visits = sum(bool(v.kills) for v in d['visits'])
         killed = [m for m in d['mobs'] if m['kills']]
         self.sub.config(text=f'{mobdb.version_name(self.key) if self.key else "Every version"}  ·  '
-                             f'{sum(bool(v.kills) for v in d["visits"])} visits with kills  ·  {len(killed)} kinds of mob, '
+                             f'{visits} visit{"s" * (visits != 1)} with kills  ·  {len(killed)} kinds of mob, '
                              f'{sum(m["named"] for m in killed)} named  ·  {len(items)} items')
         rows = []
         for src in d['chests']:   # loot no mob can be named for
@@ -170,9 +200,9 @@ class DatabaseTab:
         kills = m['kills'] if m else 0
         drops = m['drops'] if m else self.data['chests'].get(iid[1:], [])
         self.items.heading('#0', text=f'Items dropped by {self.mobs.item(iid, "text")}' if iid else 'Items dropped')
-        fill(self.items, [(name, '', name, (plus(lo, hi), times, f'{100 * times / kills:.0f}%' if kills else ''), '')
+        fill(self.items, [(name, '', name, (times, f'{100 * times / kills:.0f}%' if kills else ''), '')
                           for name, times, qty, lo, hi in drops]
-             or [('none', '', 'Nothing looted by you yet', ('',) * 3, 'target')])
+             or [('none', '', 'Nothing looted by you yet', ('',) * 2, 'target')])
 
     # ---- corrections ----
     def _menu(self, tv, e, build):

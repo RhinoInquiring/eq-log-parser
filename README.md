@@ -66,7 +66,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   Right-click for all zones, only your classes, hiding collected items, or picking classes.
   Checklist from the [EQ Legends wiki](https://eqlwiki.com/Epic_1.0_Checklist_by_Zones).
 - **Database tab**: every mob you killed and item you looted, by zone and version of the zone (open world, instance,
-  dungeon crawl, raid; Solo / Group; difficulty). It fills itself while you play, and keeps what it has when the log
+  dungeon crawl, raid; Solo / Group; difficulty): pick the zone, then its version with the buttons beside the name. It fills itself while you play, and keeps what it has when the log
   is deleted.
   - **Mobs & items**: pick a mob on the left to see what it dropped on the right, with drops per kill. Each mob has its
     level (from `/con`), kills, and in how many visits it was there. A named is one `/con`
