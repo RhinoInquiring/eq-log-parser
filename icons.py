@@ -5,6 +5,8 @@ import re
 
 from PIL import Image, ImageTk
 
+import icon_data
+
 # melee verb -> (sheet kind, icon id). 'item' ids index uifiles/default/dragitem*.dds (first id 500),
 # 'spell' ids index Spells*.tga. Picked by eye from the Legends client art.
 MELEE = {
@@ -28,6 +30,7 @@ class Icons:
         self.size = size
         self.spells = {}            # lowercase spell name -> icon index; filled by load_spells()
         self._sheets, self._imgs, self._by_name = {}, {}, {}
+        self._items = {}            # lowercase item name -> icon number; filled on first use
         self.game_dir = game_dir
 
     def load_spells(self):
@@ -99,6 +102,18 @@ class Icons:
                 img = ''
             self._imgs[key] = img
         return img
+
+    def item_named(self, name, size=18):
+        """Icon of an item by name (any '+3' or '(Exaltation)' ignored), or ''. A spell scroll the wiki has no icon for
+        gets its spell's icon. Main (Tk) thread only."""
+        if not self._items:
+            for ln in icon_data.DATA.strip().splitlines():
+                icon, names = ln.split('\t')
+                self._items.update(dict.fromkeys(names.split('|'), int(icon)))
+        key = re.sub(r'( \+\d+| \([^)]*\))+$', '', name).lower()
+        if key in self._items:
+            return self.item_icon(self._items[key], size)
+        return self.get(name.split(': ', 1)[1]) if name.startswith(('Spell: ', 'Song: ')) else ''
 
     def class_icon(self, name, size=24):
         """PhotoImage of a class's icon ('Shadow Knight', 'Bard'...), or ''. Main (Tk) thread only.

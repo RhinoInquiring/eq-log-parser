@@ -9,8 +9,9 @@ import mobdb
 REDRAW = 5   # s between redraws while you play, so rows do not jump around during a fight
 
 
-def fill(tv, rows):
-    """Replace a tree's rows, keeping what was open, selected and scrolled to. rows: (iid, parent, text, values, tag)."""
+def fill(tv, rows, icon=None):
+    """Replace a tree's rows, keeping what was open, selected and scrolled to. rows: (iid, parent, text, values, tag);
+    icon(text) -> image for rows tagged 'item'."""
     old = set()
     todo = list(tv.get_children())
     while todo:
@@ -22,7 +23,9 @@ def fill(tv, rows):
     sel, top = tv.selection(), tv.yview()[0]
     tv.delete(*tv.get_children())
     for iid, parent, text, values, tag in rows:
-        tv.insert(parent, 'end', iid=iid, text=text, values=values, tags=(tag,), open=iid in old)
+        img = icon(text) if icon and tag == 'item' else ''
+        tv.insert(parent, 'end', iid=iid, text=f' {text}' if img else text, image=img, values=values, tags=(tag,),
+                  open=iid in old)
     keep = [i for i in sel if tv.exists(i)]
     if keep:
         tv.selection_set(keep)
@@ -41,6 +44,7 @@ class DatabaseTab:
         self.group = None    # (mode, size) button chosen, kept from zone to zone; None = every version
         self.versions = {}   # base zone -> {version key: [visits, kills]}
         self.buttons = None  # what the version buttons were drawn for
+        self.icon = lambda item: ''   # set by the app once the game's icons are found
         self.frame = ttk.Frame(parent)
         body = ttk.PanedWindow(self.frame, orient='horizontal')
         body.pack(fill='both', expand=True)
@@ -187,8 +191,8 @@ class DatabaseTab:
             if e['name'] != ' + '.join(e['bosses']):
                 rows.append((iid + '|b', iid, ' + '.join(e['bosses']), ('', '', ''), 'target'))
             for name, times, qty, lo, hi in e['loot']:
-                rows.append((f'{iid}|i{name}', iid, name, ('', f'{times} of {e["clears"]} clears', plus(lo, hi)), 'target'))
-        fill(self.encs, rows)
+                rows.append((f'{iid}|i{name}', iid, name, ('', f'{times} of {e["clears"]} clears', plus(lo, hi)), 'item'))
+        fill(self.encs, rows, self.icon)
         fill(self.visits, [(f'v{v.id}', '', datetime.fromtimestamp(v.start).strftime('%Y-%m-%d  %H:%M'), (
             mobdb.version_name(v.key), f'{int(v.end - v.start) // 60} min', len(v.kills), len(v.loot),
             'tagged by you' if v.tag else ''), '') for v in reversed(d['visits'])])
@@ -200,9 +204,9 @@ class DatabaseTab:
         kills = m['kills'] if m else 0
         drops = m['drops'] if m else self.data['chests'].get(iid[1:], [])
         self.items.heading('#0', text=f'Items dropped by {self.mobs.item(iid, "text")}' if iid else 'Items dropped')
-        fill(self.items, [(name, '', name, (times, f'{100 * times / kills:.0f}%' if kills else ''), '')
+        fill(self.items, [(name, '', name, (times, f'{100 * times / kills:.0f}%' if kills else ''), 'item')
                           for name, times, qty, lo, hi in drops]
-             or [('none', '', 'Nothing looted by you yet', ('',) * 2, 'target')])
+             or [('none', '', 'Nothing looted by you yet', ('',) * 2, 'target')], self.icon)
 
     # ---- corrections ----
     def _menu(self, tv, e, build):

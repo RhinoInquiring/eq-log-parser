@@ -68,7 +68,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
 - **Database tab**: every mob you killed and item you looted, by zone and version of the zone (open world, instance,
   dungeon crawl, raid; Solo / Group; difficulty): pick the zone, then its version with the buttons beside the name. It fills itself while you play, and keeps what it has when the log
   is deleted.
-  - **Mobs & items**: pick a mob on the left to see what it dropped on the right, with drops per kill. Each mob has its
+  - **Mobs & items**: pick a mob on the left to see what it dropped on the right, with icons and drops per kill. Each mob has its
     level (from `/con`), kills, and in how many visits it was there. A named is one `/con`
     calls "a rare creature", or a proper name that dies at most 3 times a visit.
   - **Encounters**: bosses that share a chest (named kills at most 90 s apart before you loot it) and what it held.
