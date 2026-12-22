@@ -1,11 +1,16 @@
 """Database tab: zone -> version (raid, dungeon crawl, instance, open world; difficulty) -> mobs + drops, encounters."""
+import re
 import time
 import tkinter as tk
+import webbrowser
 from datetime import datetime
 from tkinter import messagebox, simpledialog, ttk
+from urllib.parse import quote_plus
 
 import mobdb
 
+# by name: the sites number items their own way, not by the game's item ids
+SITES = {'EQ Legends wiki': 'https://eqlwiki.com/index.php?search=', 'Allakhazam': 'https://everquest.allakhazam.com/db/search?q='}
 REDRAW = 5   # s between redraws while you play, so rows do not jump around during a fight
 
 
@@ -30,6 +35,11 @@ def fill(tv, rows, icon=None):
     if keep:
         tv.selection_set(keep)
     tv.yview_moveto(top)
+
+
+def lookup_url(site, name):
+    """Search address for an item or mob; a mob's leading a / an is left out."""
+    return SITES[site] + quote_plus(re.sub(r'^an? ', '', name))
 
 
 def plus(lo, hi):
@@ -87,9 +97,10 @@ class DatabaseTab:
         self.zones.bind('<<TreeviewSelect>>', lambda e: self.pick())
         self.mobs.bind('<<TreeviewSelect>>', lambda e: self.show_items())
         self.mobs.bind('<Button-3>', self.mob_menu)
+        self.items.bind('<Button-3>', self.item_menu)
         self.encs.bind('<Button-3>', self.enc_menu)
         self.visits.bind('<Button-3>', self.visit_menu)
-        ttk.Label(right, style='Status.TLabel', text='Right-click a mob, encounter or visit to correct it. '
+        ttk.Label(right, style='Status.TLabel', text='Right-click to look up a mob or item, or to correct a mob, encounter or visit. '
                   'Only your own loot is in the log, so group drop rates read low.').pack(anchor='w', pady=(4, 0))
 
     # ---- drawing ----
@@ -224,10 +235,23 @@ class DatabaseTab:
             fn(self.db, *args)
         self.redraw()
 
+    @staticmethod
+    def _links(menu, name):
+        for site in SITES:
+            menu.add_command(label=f'Look up on {site}', command=lambda site=site: webbrowser.open(lookup_url(site, name)))
+
+    def item_menu(self, e):
+        def build(iid, menu):
+            if self.items.tag_has('item', iid):
+                self._links(menu, iid)
+        self._menu(self.items, e, build)
+
     def mob_menu(self, e):
         def build(iid, menu):
             m = next((m for m in self.data['mobs'] if 'm' + m['name'].lower() == iid), None)
             if m:
+                self._links(menu, m['name'])
+                menu.add_separator()
                 menu.add_command(label='Mark as not named' if m['named'] else 'Mark as named',
                                  command=lambda: self._change(mobdb.label_mob, m['name'], not m['named']))
         self._menu(self.mobs, e, build)
@@ -243,6 +267,8 @@ class DatabaseTab:
 
     def enc_menu(self, e):
         def build(iid, menu):
+            if self.encs.tag_has('item', iid):
+                return self._links(menu, self.encs.item(iid, 'text').strip())
             enc = next((x for x in self.data['encounters'] if iid == 'e' + '|'.join(sorted(x['keys']))), None)
             if enc:
                 menu.add_command(label='Rename…', command=lambda: self.rename(enc))

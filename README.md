@@ -74,7 +74,8 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
     level (from `/con`), kills, and in how many visits it was there. A named is one `/con`
     calls "a rare creature", or a proper name that dies at most 3 times a visit.
   - **Encounters**: bosses that share a chest (named kills at most 90 s apart before you loot it) and what it held.
-  - **Visits**: every time you were in the zone. Right-click a mob, encounter or visit to correct it. A dungeon crawl is only recognised
+  - **Visits**: every time you were in the zone. Right-click a mob, encounter or visit to correct it, or
+    a mob or item to look it up on the EQ Legends wiki or Allakhazam in your browser. A dungeon crawl is only recognised
     once completed; tag one you left early yourself.
   - Saved in `.eq-log-parser.db` in your user folder.
 - **Quests tab + quest tracker**: step-by-step walkthroughs of every class's Epic 1.0 and the
