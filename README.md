@@ -68,10 +68,11 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
 - **Database tab**: every mob you killed and item you looted, by zone and version of the zone (open world, instance,
   dungeon crawl, raid; Solo / Group; difficulty). It fills itself while you play, and keeps what it has when the log
   is deleted.
-  - **Mobs**: level (from `/con`), kills, drops per kill, and in how many visits each was there. A named is one `/con`
+  - **Mobs & items**: pick a mob on the left to see what it dropped on the right, with drops per kill. Each mob has its
+    level (from `/con`), kills, and in how many visits it was there. A named is one `/con`
     calls "a rare creature", or a proper name that dies at most 3 times a visit.
   - **Encounters**: bosses that share a chest (named kills at most 90 s apart before you loot it) and what it held.
-  - **Items** and **Visits**. Right-click a mob, encounter or visit to correct it. A dungeon crawl is only recognised
+  - **Visits**: every time you were in the zone. Right-click a mob, encounter or visit to correct it. A dungeon crawl is only recognised
     once completed; tag one you left early yourself.
   - Saved in `.eq-log-parser.db` in your user folder.
 - **Quests tab + quest tracker**: step-by-step walkthroughs of every class's Epic 1.0 and the

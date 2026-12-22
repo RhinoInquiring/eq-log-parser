@@ -1,4 +1,4 @@
-"""Database tab: zone -> version (raid, dungeon crawl, instance, open world; difficulty) -> encounters, mobs, items."""
+"""Database tab: zone -> version (raid, dungeon crawl, instance, open world; difficulty) -> mobs + drops, encounters."""
 import time
 import tkinter as tk
 from datetime import datetime
@@ -54,18 +54,26 @@ class DatabaseTab:
         nb = ttk.Notebook(right)
         nb.pack(fill='both', expand=True)
 
-        def page(text, *tree):
-            fr, tv = make_tree(nb, *tree)
-            nb.add(fr, text=text)
+        def tree(parent, *args):
+            fr, tv = make_tree(parent, *args)
             tv.tag_configure('named', foreground='#e0a84e')
+            return fr, tv
+
+        def page(text, *args):
+            fr, tv = tree(nb, *args)
+            nb.add(fr, text=text)
             return tv
-        self.mobs = page('Mobs', ('Type', 'Level', 'Kills', 'Spawns', 'Looted', 'Per kill'), (70, 65, 60, 210, 70, 70),
-                         ('Mob', 300))
+        pair = ttk.PanedWindow(nb, orient='horizontal')   # mobs | what the picked one dropped
+        nb.add(pair, text='Mobs & items')
+        fr, self.mobs = tree(pair, ('Type', 'Level', 'Kills', 'Spawns'), (60, 55, 45, 160), ('Mob', 200))
+        pair.add(fr, weight=1)
+        fr, self.items = tree(pair, ('Upgrade', 'Looted', 'Per kill'), (80, 55, 60), ('Items dropped', 180))
+        pair.add(fr, weight=1)
         self.encs = page('Encounters', ('Clears', 'Looted', 'Upgrade'), (80, 110, 100), ('Encounter', 420))
-        self.items = page('Items', ('Looted', 'Upgrade', 'From'), (70, 100, 420), ('Item', 300))
         self.visits = page('Visits', ('Version', 'Length', 'Kills', 'Looted', 'Counted as'), (230, 70, 60, 60, 140),
                            ('Entered', 180))
         self.zones.bind('<<TreeviewSelect>>', lambda e: self.pick())
+        self.mobs.bind('<<TreeviewSelect>>', lambda e: self.show_items())
         self.mobs.bind('<Button-3>', self.mob_menu)
         self.encs.bind('<Button-3>', self.enc_menu)
         self.visits.bind('<Button-3>', self.visit_menu)
@@ -120,27 +128,30 @@ class DatabaseTab:
         with self.lock:
             d = self.data = mobdb.view(self.db, self.zone, self.key)
         self.title.config(text=self.zone)
+        items = {x[0] for rows in (*(m['drops'] for m in d['mobs']), *d['chests'].values()) for x in rows}
         killed = [m for m in d['mobs'] if m['kills']]
         self.sub.config(text=f'{mobdb.version_name(self.key) if self.key else "Every version"}  ·  '
                              f'{sum(bool(v.kills) for v in d["visits"])} visits with kills  ·  {len(killed)} kinds of mob, '
-                             f'{sum(m["named"] for m in killed)} named  ·  {len(d["items"])} items')
+                             f'{sum(m["named"] for m in killed)} named  ·  {len(items)} items')
         rows = []
-        for i, m in enumerate(d['mobs']):
+        for src in d['chests']:   # loot no mob can be named for
+            rows.append(('c' + src, '', src, ('',) * 4, 'target'))
+        for m in d['mobs']:
             if not m['kills'] and not m['drops']:
                 if not any(r[0] == 'seen' for r in rows):
-                    rows.append(('seen', '', 'Seen, not killed', ('',) * 6, 'target'))
+                    rows.append(('seen', '', 'Seen, not killed', ('',) * 4, 'target'))
                 parent = 'seen'
             else:
                 parent = ''
-            iid, n = 'm' + m['name'].lower(), sum(x[1] for x in m['drops'])
-            rows.append((iid, parent, m['name'], ('Named' if m['named'] else '', m['level'], m['kills'] or '', m['spawn'],
-                                                  n or '', ''), 'named' if m['named'] else ''))
-            for name, times, qty, lo, hi in m['drops']:
-                rows.append((f'{iid}|{name}', iid, f'{name}  {plus(lo, hi)}', (
-                    '', '', '', '', times, f'{100 * times / m["kills"]:.0f}%' if m['kills'] else ''), 'target'))
+            rows.append(('m' + m['name'].lower(), parent, m['name'], (
+                'Named' if m['named'] else '', m['level'], m['kills'] or '', m['spawn']), 'named' if m['named'] else ''))
+        rows.sort(key=lambda r: r[0][0] == 'c')   # chests last
         fill(self.mobs, rows)
+        if not self.mobs.selection() and rows:
+            self.mobs.selection_set(rows[0][0])
+        self.show_items()
         rows = []
-        for i, e in enumerate(d['encounters']):
+        for e in d['encounters']:
             iid = 'e' + '|'.join(sorted(e['keys']))
             rows.append((iid, '', e['name'], (e['clears'], '', ''), 'named'))
             if e['name'] != ' + '.join(e['bosses']):
@@ -148,11 +159,20 @@ class DatabaseTab:
             for name, times, qty, lo, hi in e['loot']:
                 rows.append((f'{iid}|i{name}', iid, name, ('', f'{times} of {e["clears"]} clears', plus(lo, hi)), 'target'))
         fill(self.encs, rows)
-        fill(self.items, [(name, '', name, (times, plus(lo, hi), ', '.join(src)), '')
-                          for name, times, qty, lo, hi, src in d['items']])
         fill(self.visits, [(f'v{v.id}', '', datetime.fromtimestamp(v.start).strftime('%Y-%m-%d  %H:%M'), (
             mobdb.version_name(v.key), f'{int(v.end - v.start) // 60} min', len(v.kills), len(v.loot),
             'tagged by you' if v.tag else ''), '') for v in reversed(d['visits'])])
+
+    def show_items(self):
+        """The drops of the mob (or chest) picked on the left."""
+        iid = next(iter(self.mobs.selection()), '')
+        m = next((m for m in self.data['mobs'] if 'm' + m['name'].lower() == iid), None)
+        kills = m['kills'] if m else 0
+        drops = m['drops'] if m else self.data['chests'].get(iid[1:], [])
+        self.items.heading('#0', text=f'Items dropped by {self.mobs.item(iid, "text")}' if iid else 'Items dropped')
+        fill(self.items, [(name, '', name, (plus(lo, hi), times, f'{100 * times / kills:.0f}%' if kills else ''), '')
+                          for name, times, qty, lo, hi in drops]
+             or [('none', '', 'Nothing looted by you yet', ('',) * 3, 'target')])
 
     # ---- corrections ----
     def _menu(self, tv, e, build):

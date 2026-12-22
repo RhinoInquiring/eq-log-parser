@@ -296,7 +296,7 @@ def view(db, base, key=None):
     vs = [v for v in every if key is None or v.key[:2] == key[:2] and key[2] in (None, v.tier)]
     # spawn counts: visits you killed something in; a crawl only once completed (one you tagged by hand was not)
     counted = [v for v in vs if v.kills and (v.mode != 'crawl' or v.crawl)]
-    mobs, items, encs = {}, {}, {}
+    mobs, chests, encs = {}, {}, {}
 
     def mob_row(name):
         m = mobs.setdefault(name.lower(), {'name': name, 'kills': 0, 'loot': [], 'seen': []})
@@ -317,9 +317,7 @@ def view(db, base, key=None):
                 if v not in m['seen']:
                     m['seen'].append(v)
         for _, item, src, qty in v.loot:
-            if not src.endswith('Chest'):
-                mob_row(src)['loot'].append((item, qty))
-            items.setdefault(split_plus(item)[0], []).append((item, qty, src))
+            (chests.setdefault(src, []) if src.endswith('Chest') else mob_row(src)['loot']).append((item, qty))
         for k, name, bosses, loot in _encounters(v, named, edits):
             e = encs.setdefault(tuple(b.lower() for b in bosses) or k,
                                 {'keys': set(), 'name': name, 'bosses': bosses, 'clears': 0, 'loot': {}})
@@ -345,8 +343,7 @@ def view(db, base, key=None):
             'encounters': [{**e, 'loot': sorted(([d[0], len(d[1]), *d[2:]] for d in e['loot'].values()),
                                                 key=lambda d: (-d[1], d[0]))}
                            for e in sorted(encs.values(), key=lambda e: -e['clears'])],
-            'items': sorted(((*drops([(i, q) for i, q, _ in r])[0], sorted({s for *_, s in r}, key=str.lower))
-                             for r in items.values()), key=lambda d: d[0].lower())}
+            'chests': {src: drops(r) for src, r in sorted(chests.items())}}
 
 
 # ---- your corrections (kept when a log is read again) ----
@@ -422,6 +419,7 @@ if __name__ == '__main__':
     assert {n for n, r in m.items() if r['named']} == {'Early Boss', 'Eldrak', 'Tazrin'}
     assert m['a hall guard']['kills'] == 3 and m['a hall guard']['drops'] == [['Rusty Key', 2, 2, 0, 0]]
     assert m['Eldrak']['level'] == '60' and m['Eldrak']['spawn'] == '2 of 2' and not m['Eldrak']['drops']
+    assert d['chests'] == {'Chest': [['Drake Meat', 2, 4, 1, 1], ['Drake Scale', 2, 2, 0, 0]]}, d['chests']
     e, = d['encounters']   # Early Boss died 3 min before: not part of it
     assert e['bosses'] == ['Eldrak', 'Tazrin'] and e['clears'] == 2, e
     assert e['loot'] == [['Drake Meat', 2, 4, 1, 1], ['Drake Scale', 2, 2, 0, 0]], e['loot']
