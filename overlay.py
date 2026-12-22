@@ -20,6 +20,7 @@ HEAD, ROW, LINE, GRIP, PAD = 22, 20, 18, 12, 6
 
 # info sections under the bars: key -> menu label (drawn in this order)
 LINES = {
+    'skills': 'Your damage by skill',
     'top_mob': 'Top hit on current mob',
     'top_fight': 'Top hit this fight',
     'top_session': 'Top hit this session',
@@ -33,6 +34,7 @@ DEFAULT_SHOW = dict.fromkeys(LINES, True)
 # sections the user can reorder (default order); the cell sections can be laid out across or down
 SECTIONS = {
     'bars': 'Damage / healing bars',
+    'skills': 'Your damage by skill',
     'top': 'Top hits',
     'heal': 'Healing done',
     'defense': 'Defense',
@@ -45,18 +47,35 @@ CELL_SECTIONS = ('top', 'defense', 'xp')
 def settings(cfg):
     """Overlay settings from its config section, with defaults filled in."""
     order = [k for k in cfg.get('order', ()) if k in SECTIONS]
+    if order and 'skills' not in order:   # order saved before this section existed: put it under the bars
+        order.insert(order.index('bars') + 1 if 'bars' in order else 0, 'skills')
     return {
         'alpha': cfg.get('alpha', 0.85),
         'bars': cfg.get('bars', 'damage'),             # 'damage' | 'healing' | 'off'
         'style': cfg.get('style', 'cards'),            # 'cards' | 'compact'
         'auto': cfg.get('auto', True),                 # fit height to content
         'max_bars': cfg.get('max_bars', 5),
+        'max_skills': cfg.get('max_skills', 5),
         'max_procs': cfg.get('max_procs', 4),
         'show': {**DEFAULT_SHOW, **cfg.get('show', {})},
         'order': order + [k for k in SECTIONS if k not in order],
         'layout': cfg.get('layout', 'vertical'),       # 'vertical' (stacked) | 'horizontal' (side by side)
         'dirs': {**dict.fromkeys(CELL_SECTIONS, 'across'), **cfg.get('dirs', {})},   # 'across' | 'down'
     }
+
+
+def assign_colors(colors, names):
+    """Give each of names a bar colour in colors {name: colour}. A name keeps its colour; a new one, or one that
+    clashes with a name before it, takes a free colour. Past len(BAR_COLORS) names, colours repeat."""
+    used = set()
+    kept = {colors[n] for n in names if n in colors}
+    for i, n in enumerate(names):
+        if n not in colors or colors[n] in used:
+            free = [c for c in BAR_COLORS if c not in used and c not in kept]
+            if free or n not in colors:
+                colors[n] = free[0] if free else BAR_COLORS[i % len(BAR_COLORS)]
+        used.add(colors[n])
+    return colors
 
 
 def short(n):
@@ -95,6 +114,7 @@ class Overlay:
         self.me, self.on_close, self.data = me, on_close, None
         self.icon = lambda ability: ''          # set by the app: ability name -> PhotoImage or ''
         self.on_customize = None                # set by the app: opens the Customize overlay window
+        self.skill_colors = {}                  # ability -> bar colour, kept while the ranking changes
         cfg = load_cfg().get(self.KEY, {})
         self.cfg = cfg
         self._load(cfg)
@@ -138,12 +158,12 @@ class Overlay:
 
     def _state(self):
         return {'bars': self.bars, 'style': self.style, 'auto': self.auto, 'max_bars': self.max_bars,
-                'max_procs': self.max_procs, 'show': self.show,
+                'max_skills': self.max_skills, 'max_procs': self.max_procs, 'show': self.show,
                 'order': self.order, 'layout': self.layout, 'dirs': self.dirs}
 
     def update(self, data):
         """data = {'head': str, 'dur': seconds, 'rows': fight_table rows, 'info': {...}} or None.
-        info: top_mob/top_fight/top_session -> (amount, source, ability) | None;
+        info: skills -> [(your ability, damage)], most first; top_mob/top_fight/top_session -> (amount, source, ability) | None;
               heal -> (yours, group, hps); defense -> Parser.avoidance() at you; procs -> [(ability, pct)]; xp -> (fight, session, per_hour|None)."""
         self.data = data
         self.top.attributes('-topmost', True)   # the game can push us down; reassert
@@ -201,6 +221,7 @@ class Overlay:
         radio('Style', 'style', [('cards', 'Cards'), ('compact', 'Compact text')])
         radio('Bars', 'bars', [('damage', 'Damage'), ('healing', 'Healing'), ('off', 'Off')])
         radio('Bars shown', 'max_bars', [(3, '3'), (5, '5'), (8, '8'), (99, 'All')])
+        radio('Skills shown', 'max_skills', [(3, '3'), (5, '5'), (8, '8'), (99, 'All')])
         radio('Procs shown', 'max_procs', [(3, '3'), (4, '4'), (6, '6'), (99, 'All')])
         radio('Layout', 'layout', [('vertical', 'Vertical (stacked)'), ('horizontal', 'Horizontal (side by side)')])
         radio('Height', 'auto', [(True, 'Fit to content'), (False, 'Manual (drag corner)')])
@@ -253,6 +274,8 @@ class Overlay:
         s = self.show
         if k == 'bars':
             return self.bars != 'off' and bool(rows)
+        if k == 'skills':
+            return s['skills'] and bool(info['skills'])
         if k == 'top':
             return any(s[t] and info[t] for t in TOP_KEYS)
         if k == 'heal':
@@ -299,6 +322,8 @@ class Overlay:
         rows, heal_mode, dur, info = ctx
         if k == 'bars':
             return self._bars(rows, heal_mode, dur, w, room, y)
+        if k == 'skills':
+            info = {**info, 'dur': dur}   # for each skill's dps
         if self.style == 'compact':
             return self._lines(self._compact(k, info), y, w)
         return getattr(self, '_card_' + k)(info, y + 4, w)
@@ -354,6 +379,30 @@ class Overlay:
             if sub:
                 c.create_text(x + 9, y + 39, anchor='w', text=clip(sub, cw - 14, 5), fill=DIM, font=SMALL)
         return y + tall + 6
+
+    def _skills(self, info):
+        """[(ability, damage, 'damage  (dps, % of yours)')], as many as the 'show' setting allows."""
+        total = sum(n for _, n in info['skills'])
+        return [(ab, n, f'{short(n)}  ({short(n / max(1, info["dur"]))}, {100 * n / total:.0f}%)')
+                for ab, n in info['skills'][:self.max_skills]]
+
+    def _card_skills(self, info, y, w):
+        c = self.c
+        y = self._label(y, 'YOUR SKILLS  ·  FIGHT')
+        skills = self._skills(info)
+        colors = assign_colors(self.skill_colors, [ab for ab, *_ in skills])
+        x0, x1 = PAD / 2 + 2, w - PAD / 2 - 2
+        for ab, n, right in skills:
+            c.create_rectangle(x0, y, x1, y + ROW, fill=CARD, outline='')
+            c.create_rectangle(x0, y, x0 + max(2, (x1 - x0) * n / skills[0][1]), y + ROW, fill=colors[ab], outline='')
+            tx, img = PAD + 4, self.icon(ab)
+            if img:
+                c.create_image(tx, y + ROW / 2, anchor='w', image=img)
+                tx += 22
+            r = c.create_text(w - PAD - 5, y + ROW / 2, anchor='e', text=right, fill=FG, font=FONT)
+            c.create_text(tx, y + ROW / 2, anchor='w', text=clip(ab, c.bbox(r)[0] - tx - 6), fill=FG, font=FONT)
+            y += ROW + 1
+        return y + 5
 
     def _card_top(self, info, y, w):
         cells = []
@@ -415,6 +464,8 @@ class Overlay:
 
     def _compact(self, k, info):
         """Section k as (label, text) lines for the Compact text style."""
+        if k == 'skills':
+            return [(ab, right) for ab, _, right in self._skills(info)]
         if k == 'top':
             return [(lab, f'{info[t][0]:,}  {info[t][1]} · {info[t][2]}')
                     for t, lab in (('top_mob', 'Top hit (mob)'), ('top_fight', 'Top hit (fight)'),
@@ -530,6 +581,10 @@ class CustomizeWindow:
                 ttk.Label(opts, text='  show').pack(side='left')
                 combo(opts, s['max_bars'], [(3, '3'), (5, '5'), (8, '8'), (99, 'All')],
                       lambda v: self.put(max_bars=v)).pack(side='left', padx=(4, 0))
+            if k == 'skills':
+                ttk.Label(opts, text='show').pack(side='left')
+                combo(opts, s['max_skills'], [(3, '3'), (5, '5'), (8, '8'), (99, 'All')],
+                      lambda v: self.put(max_skills=v)).pack(side='left', padx=(4, 0))
             if k == 'procs':
                 ttk.Label(opts, text='show').pack(side='left')
                 combo(opts, s['max_procs'], [(3, '3'), (4, '4'), (6, '6'), (99, 'All')],
@@ -995,3 +1050,14 @@ class QuestOverlay(Overlay):
         self.c.delete('all')
         self._rows = []
         return self._draw_full(q, part, now, done, w, h, y0)
+
+
+if __name__ == '__main__':
+    col = dict(assign_colors({}, ['slash', 'bash', 'kick']))
+    assert len(set(col.values())) == 3
+    assert assign_colors(dict(col), ['kick', 'slash', 'bash']) == col                  # new ranking, same colours
+    assert len(set(assign_colors(dict(col), ['reave', 'kick', 'slash', 'bash']).values())) == 4
+    clash = assign_colors({'a': BAR_COLORS[0], 'b': BAR_COLORS[0]}, ['a', 'b'])
+    assert clash['a'] == BAR_COLORS[0] != clash['b']
+    assert len(assign_colors({}, [str(i) for i in range(20)])) == 20
+    print('ok')

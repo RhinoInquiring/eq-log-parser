@@ -55,7 +55,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   magic half of a melee ability (Reave's Reaving Strike, Smite's Smiting Strike) is not a proc:
   it lands with almost every hit of that skill, so it is left out.
 - **Overlay**: always-on-top meter over the game window (run EQ windowed or borderless).
-  Damage or healing bars, then cards for top hit (mob / fight / session), healing,
+  Damage or healing bars, your damage by skill, then cards for top hit (mob / fight / session), healing,
   defense, procs (this fight) and XP. Right-click it for style, bars, height, opacity,
   click-through and which cards to show. Drag to move, corner to resize.
   **Overlays → Customize DPS meter…** picks the sections, their order, a vertical or horizontal layout,

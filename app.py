@@ -1151,6 +1151,8 @@ class App:
         mine, heal = p.healing(f)
         hours = (s.end - s.start) / 3600
         info = {
+            'skills': sorted(((a[0], a[1]) for a in p.fight_abilities(f, p.me)
+                              if a[1] and not a[0].startswith('Heal: ')), key=lambda x: -x[1]),
             'top_mob': p.top_hit(f, f.target), 'top_fight': p.top_hit(f), 'top_session': p.top_hit(sm),
             'heal': (mine, heal, heal / dur),
             'procs': p.procs(f, p.me),
