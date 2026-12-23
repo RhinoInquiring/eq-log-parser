@@ -8,12 +8,19 @@ import tkinter as tk
 import webbrowser
 from tkinter import messagebox, ttk
 
+import catalog
 from overlay import load_cfg, save_cfg
 from loc_data import LOCS
 from quest_data import QUESTS
 
 log = logging.getLogger('eqparser.quests')
 BY_NAME = {q['name']: q for q in QUESTS}
+TITLES = {q['url'].removeprefix(catalog.WIKI).replace('_', ' '): q['name'] for q in QUESTS}   # wiki page -> quest name here
+for _q in catalog.CATALOG:   # quests from 'All quests' that have steps: tracked only when you pick them
+    if _q['parts'] and _q['name'] not in TITLES:
+        BY_NAME.setdefault(_q['name'], {
+            'name': _q['name'], 'class': ', '.join(_q['classes']) if len(_q['classes']) < 3 else 'Several', 'epic': False,
+            'free': _q['name'].endswith('Plane of Sky Tests'), 'for': None, 'url': catalog.url(_q['name']), 'parts': _q['parts']})
 
 # Faction cons by standing value (classic EQ thresholds; race/class/deity modifiers can shift what an NPC shows)
 CONS = [(1100, 'Ally'), (750, 'Warmly'), (500, 'Kindly'), (100, 'Amiable'), (0, 'Indifferent'),
@@ -344,6 +351,15 @@ class Progress:
         self.data.get(char, {}).get('quests', {}).pop(name, None)
         self.save()
 
+    def add(self, char, name):
+        self._q(char, name)
+        self.set_active(char, name)
+
+    def added(self, char):
+        """Quests picked from 'All quests', until their progress is reset."""
+        d, own = self.data.get(char, {}), {q['name'] for q in QUESTS}
+        return [BY_NAME[n] for n in sorted({*d.get('quests', ()), d.get('active')} - {None}) if n in BY_NAME and n not in own]
+
     def part(self, char, name):
         """Chosen test (part index) for a quest whose parts can be done in any order, or None."""
         return self.data.get(char, {}).get('quests', {}).get(name, {}).get('part')
@@ -516,14 +532,17 @@ class StepList:
 class QuestTab:
     """Quests tab: quest list on the left, the walkthrough as a checklist on the right."""
 
-    def __init__(self, parent_nb, progress, on_change):
+    def __init__(self, parent_nb, progress, on_change, make_tree):
         self.progress, self.on_change = progress, on_change
         self.char, self.classes = '', []
         self.exports = None   # set by the app once a log is open
         self.bag, self.counts = {}, {}   # bags() output and item key -> how many held, from the inventory export
         self.frame = f = ttk.Frame(parent_nb)
-        body = ttk.PanedWindow(f, orient='horizontal')
-        body.pack(fill='both', expand=True)
+        self.nb = ttk.Notebook(f)   # Walkthroughs | All quests | Items you hold
+        self.nb.pack(fill='both', expand=True)
+        body = ttk.PanedWindow(self.nb, orient='horizontal')
+        self.nb.add(body, text='Walkthroughs')
+        self.catalog = catalog.CatalogPages(self.nb, make_tree, self.track_title)
 
         left = ttk.Frame(body, padding=(8, 8, 0, 8))
         body.add(left, weight=0)
@@ -608,13 +627,15 @@ class QuestTab:
             first = (char, classes) != (self.char, self.classes)
             self.char, self.classes, self.exports, self._stamp = char, classes, exports, stamp
             self.fill_list(select=self.progress.active(char, classes) if first else None)
+            self.catalog.update(classes, self.counts)
 
     def fill_list(self, select=None):
         keep = select or (self.quest()['name'] if self.list.get_children() else None)
         self.list.delete(*self.list.get_children())
         active = self.progress.active(self.char, self.classes)
         order = [x for q in QUESTS if not q['for'] for x in [q] + [p for p in QUESTS if p['for'] == q['name']]]
-        groups = [('YOUR CLASSES', [q for q in order if q['class'] in self.classes]),
+        groups = [('ADDED FROM ALL QUESTS', self.progress.added(self.char)),
+                  ('YOUR CLASSES', [q for q in order if q['class'] in self.classes]),
                   ('OTHER CLASSES', [q for q in order if q['class'] not in self.classes])]
         for label, qs in groups:
             if not qs:
@@ -628,8 +649,9 @@ class QuestTab:
                 self.list.insert(g, 'end', iid=q['name'], text=('▶ ' if q['name'] == active else '   ') + ('↳ ' if q['for'] else '') + q['name'],
                                  values=(q['class'], '✓ achieved' if achieved else f'{done}/{total}  {100 * done // total}%'),
                                  tags=tags + (('tracked',) if q['name'] == active else ()))
-        self.list.selection_set(keep or active)
-        self.list.see(keep or active)
+        keep = keep if keep and self.list.exists(keep) else active   # an added quest is gone after a reset
+        self.list.selection_set(keep)
+        self.list.see(keep)
         self.show()
 
     def show(self):
@@ -752,6 +774,14 @@ class QuestTab:
         self.progress.set_active(self.char, self.quest()['name'])
         self.changed()
 
+    def track_title(self, title):
+        """'Track its steps' in 'All quests': show the quest under Walkthroughs and in the overlay."""
+        name = TITLES.get(title, title)
+        self.progress.add(self.char, name)
+        self.fill_list(select=name)
+        self.nb.select(0)
+        self.on_change()
+
     def pick_test(self):
         """'Do this test': the test of the heading or step clicked last."""
         if self.steps.part is not None:
@@ -808,4 +838,13 @@ if __name__ == '__main__':   # self-test on a throwaway character
     assert achievement_names(fa) == [] and len(EPICS) == 16
     m = {r[0]['item']: item_zone(r[0]) for r in item_rows(BY_NAME['Monk Epic'], {})}
     assert m['Silk Swatch'] == m['Spell: Gather Shadows'] == 'N/A'
+    # quests added from 'All quests'
+    assert 'Bard Epic Quest' in TITLES and 'Bard Epic Quest' not in BY_NAME and not pr.added('y')
+    sky = 'Monk Plane of Sky Tests'
+    pr.add('y', sky)
+    assert pr.active('y') == sky and [q['name'] for q in pr.added('y')] == [sky] and pr.now_next('y', sky)[1][0] == '0.0'
+    pr.set_active('y', sk)
+    assert len(pr.added('y')) == 1                             # stays listed when another quest is tracked
+    pr.reset('y', sky)
+    assert not pr.added('y')
     print('ok')

@@ -452,7 +452,7 @@ class App:
             root.after(3000, self.check_update)
         combat = ttk.Frame(sections)
         sections.add(combat, text='Combat')
-        self.quest_tab = quests.QuestTab(sections, self.progress, self.quests_changed)
+        self.quest_tab = quests.QuestTab(sections, self.progress, self.quests_changed, make_tree)
         sections.add(self.quest_tab.frame, text='Quests')
         self.db_tab = dbtab.DatabaseTab(sections, make_tree, self.lock)
         sections.add(self.db_tab.frame, text='Database')
@@ -689,6 +689,7 @@ class App:
         game_dir = os.path.dirname(os.path.dirname(os.path.abspath(path)))   # <game>/Logs/eqlog_*.txt
         self.icons = Icons(game_dir)
         self.quest_tab.item_icon = self.icons.item_icon
+        self.quest_tab.catalog.icon = self.icons.item_named
         self.db_tab.icon, self.db_tab.item_id = self.icons.item_named, self.icons.item_id
         name_server = os.path.basename(path)[6:-4]                          # eqlog_<Name>_<server>.txt
         self.inventory = epic.Inventory(game_dir, name_server)

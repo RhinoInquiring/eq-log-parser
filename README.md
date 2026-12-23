@@ -88,6 +88,13 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   [EQ Legends wiki](https://eqlwiki.com/Crusader%27s_Tests) quest pages;
   `tools/build_quests.py` rebuilds them. Quests that make an item an epic needs (the Paladin
   epic's Ghoulbane, SoulFire and Fiery Avenger) are listed under that epic.
+  - **All quests**: about 900 quests from the wiki. Search by name, item, reward, giver or zone; filter by class, zone,
+    level, or only quests you hold an item for. About 180 have a checklist: **Track its steps** adds one to
+    Walkthroughs and the overlay (Plane of Sky tests included). The others open on the wiki.
+  - **Items you hold**: the items in your `/outputfile inventory` export (plus loot since) that a quest's page names, and
+    which quests those are. "Hand in" = the page says to give it; "Mentioned" = named for any other reason, so check
+    the page first.
+  - `tools/build_catalog.py` rebuilds the list (a few seconds). The app itself never contacts the wiki for it.
 - **Epic items and waypoints**: epic steps that hand you an item you already hold (inventory
   export + loot since) check themselves off once; uncheck one and it stays unchecked. Each
   epic has an **Items** tab with how many you hold against how many you need. Items another

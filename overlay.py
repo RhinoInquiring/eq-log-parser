@@ -867,7 +867,7 @@ class QuestOverlay(Overlay):
             sub.add_command(label=text + ('  ✓' if self.mode == v else ''), command=lambda v=v: self._set(mode=v))
         m.add_cascade(label='Style', menu=sub)
         sub = tk.Menu(m, tearoff=0)
-        for q in sorted(quests.QUESTS, key=lambda q: q['class'] not in classes):
+        for q in self.progress.added(char) + sorted(quests.QUESTS, key=lambda q: q['class'] not in classes):
             sub.add_command(label=('✓  ' if q['name'] == name else '     ') + q['name'],
                             command=lambda n=q['name']: (self.progress.set_active(char, n), self.changed()))
         m.add_cascade(label='Quest', menu=sub)
