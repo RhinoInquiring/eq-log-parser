@@ -82,7 +82,8 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
 - **Quests tab + quest tracker**: about 900 quests from the [EQ Legends wiki](https://eqlwiki.com).
   - **All quests**: search by name, item, reward, giver or zone; filter by class, zone, level, only quests with a
     walkthrough, or only quests you hold an item for. **In my zone** (in the zone list) shows the quests that start in
-    or send you to the zone you are in, and follows you as you zone.
+    or send you to the zone you are in, and follows you as you zone. With a class picked, quests only for that class come
+    first, then those that name it among others, then the ones every class can do.
   - Pick a quest to see its **Details** on the right. About 180 quests also have a **Walkthrough** page: a checklist with
     progress saved per character; click a step to check it off (every class's Epic 1.0, the Crusader's Tests and the
     Plane of Sky tests included; for tests you pick which one you're doing). Class epics have an **Epic items** page too.

@@ -58,6 +58,13 @@ def can_do(q, classes):
     return not classes or not q['classes'] or any(c in q['classes'] for c in classes)
 
 
+def class_rank(q, classes):
+    """0 = only for these classes, 1 = names one of them among others, 2 = open to all ('All except Bard' too)."""
+    if not any(c in q['classes'] for c in classes) or re.match(r'(all|any)\b', q['who'], re.I):
+        return 2
+    return 0 if set(q['classes']) <= set(classes) else 1
+
+
 def held_items(q, counts):
     return [n for n in q['items'] if counts.get(item_key(n))]
 
@@ -251,7 +258,8 @@ class CatalogPages:
         part = {n: s['done'] / s['total'] if s else -1 for n, s in st.items()}   # no walkthrough sorts below 0 steps done
         found.sort(key={'held': lambda q: held[q['name']], 'steps': lambda q: part[q['name']], 'level': lambda q: q['level']}.get(
             self.order, lambda q: q[self.order].lower()), reverse=self.reverse)
-        found.sort(key=lambda q: not (st[q['name']] and st[q['name']]['tracked']))   # the tracked quest stays on top
+        # on top whatever the column sorted by: the tracked quest, then quests for the class filtered by
+        found.sort(key=lambda q: (not (st[q['name']] and st[q['name']]['tracked']), class_rank(q, cls)))
         rows = []
         for q in found:
             s = st[q['name']]
@@ -262,7 +270,8 @@ class CatalogPages:
                 '' if not s else '✓ done' if s['achieved'] else f'{s["done"]}/{s["total"]}'), tag))
         fill(self.quests, rows)
         where = '' if pick != MY_ZONE else f'{self.here}  ·  ' if self.here else 'No zone in your log yet  ·  '
-        self.count.config(text=f'{where}{len(found)} of {len(CATALOG)} quests')
+        named = sum(class_rank(q, cls) < 2 for q in found)
+        self.count.config(text=f'{where}{len(found)} of {len(CATALOG)} quests' + (f', {named} class quests first' if named else ''))
         if found and not self.quests.selection():
             self.quests.selection_set(found[0]['name'])
         self.show()
@@ -335,6 +344,9 @@ if __name__ == '__main__':
     assert sky in search(counts={'wind rune meda': 1}) and sky not in search(counts={'torch': 1})
     rows = held_rows({'bone chips': 9, 'undead dragon sinew': 1, 'no such item': 1})
     assert [r[:2] for r in rows] == [('Undead Dragon Sinew', 1), ('Bone Chips', 9)] and len(rows[1][2]) > 5
+    assert [class_rank(sky, c) for c in (['Bard'], ['Bard', 'Monk'], ['Monk'], [])] == [0, 0, 2, 2] and class_rank(q, ['Bard']) == 2
+    assert class_rank(BY_TITLE['The Torrid Corruptor'], ['Paladin']) == 1   # Paladin, Shadowknight
+    assert not any(class_rank(x, ['Warrior']) < 2 for x in CATALOG if x['who'].lower().startswith('all except'))
     assert zone_keys('Kelethin') == zone_keys('The Greater Faydark') and zone_keys('West Karana') == zone_keys('The Western Plains of Karana')
     assert zone_keys('Halas, The Feerrott') == {'halas', 'feerrott'} and zone_keys('Kaladim') > zone_keys('South Kaladim')
     here = {q['name'] for q in search(here=zone_keys('The Ruins of Sebilis - Solo 2 (Adaptive)'))}
