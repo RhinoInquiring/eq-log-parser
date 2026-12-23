@@ -3,6 +3,7 @@ export is named on a quest's page). Facts come from quest_catalog.py."""
 import re
 import tkinter as tk
 import webbrowser
+from datetime import datetime
 from tkinter import ttk
 from urllib.parse import quote
 
@@ -75,9 +76,31 @@ def held_rows(counts):
     rows = []
     for key, uses in USES.items():
         if counts.get(key):
-            name = next(n for n in uses[0][0]['items'] if item_key(n) == key)
-            rows.append((name, counts[key], uses))
+            rows.append((item_name(key), counts[key], uses))
     return sorted(rows, key=lambda r: (len(r[2]), r[0].lower()))
+
+
+def recent_loot(sessions, limit=30):
+    """[(item key, when)] of the items you looted and kept that a quest names, newest first, each item once.
+    sessions = Parser.sessions, oldest first."""
+    out = {}
+    for s in reversed(sessions):
+        for t, item, _, _, kept in reversed(s.loot):
+            key = item_key(item)
+            if kept and key in USES and key not in out:
+                out[key] = t
+                if len(out) == limit:
+                    return list(out.items())
+    return list(out.items())
+
+
+def item_name(key):
+    return next(n for n in USES[key][0][0]['items'] if item_key(n) == key)
+
+
+def when(t, now=None):
+    d, now = datetime.fromtimestamp(t), now or datetime.now()
+    return d.strftime('%H:%M') if d.date() == now.date() else d.strftime('%b %d')
 
 
 def use(n):
@@ -90,6 +113,7 @@ class CatalogPages:
     def __init__(self, nb, make_tree, on_track):
         self.nb, self.on_track = nb, on_track
         self.classes, self.counts, self.icon = [], {}, lambda item: ''   # icon is set by the app
+        self.loot, self.item = [], None   # recent_loot(); key of the item whose quests are shown
         self.here = None   # the zone you are in, as the log names it
         self.order, self.reverse, self._later = 'name', False, None
         self._browser(make_tree)
@@ -148,12 +172,18 @@ class CatalogPages:
         self.note.pack(anchor='w', pady=(0, 6))
         pair = ttk.PanedWindow(page, orient='horizontal')
         pair.pack(fill='both', expand=True)
-        fr, self.bag = make_tree(pair, ('Held', 'Quests'), (50, 60), ('Item', 260))
-        pair.add(fr, weight=1)
+        left = ttk.PanedWindow(pair, orient='vertical')
+        pair.add(left, weight=1)
+        fr, self.recent = make_tree(left, ('Held', 'Quests', 'Looted'), (50, 60, 65), ('Just looted', 230))
+        self.recent.configure(height=8)
+        left.add(fr, weight=0)
+        fr, self.bag = make_tree(left, ('Held', 'Quests'), (50, 60), ('All items', 260))
+        left.add(fr, weight=1)
         fr, self.uses = make_tree(pair, ('Use', 'Level', 'Zone', 'Classes'), (120, 50, 150, 180), ('Quests that name it', 250))
         self.uses.tag_configure('mine', foreground=ACCENT)
         pair.add(fr, weight=2)
-        self.bag.bind('<<TreeviewSelect>>', lambda e: self.show_uses())
+        self.recent.bind('<<TreeviewSelect>>', lambda e: self.pick_item(self.recent, self.bag))
+        self.bag.bind('<<TreeviewSelect>>', lambda e: self.pick_item(self.bag, self.recent))
         self.uses.bind('<Double-1>', lambda e: self.uses.identify_row(e.y) and self.open(self.uses.identify_row(e.y)))
 
     # ---- data in ----
@@ -168,6 +198,12 @@ class CatalogPages:
             if self.zone.get() == MY_ZONE:
                 self.fill_quests()
 
+    def set_loot(self, loot):
+        """Called every tick with recent_loot()."""
+        if loot != self.loot:
+            self.loot = loot
+            self.fill_recent()
+
     def refresh(self):
         self.fill_quests()
         rows = held_rows(self.counts)
@@ -177,8 +213,9 @@ class CatalogPages:
             'check the wiki page before you hand it in or sell it.') if self.counts else
             'Type /outputfile inventory in game to see which of your items quests use.')
         fill(self.bag, [(item_key(n), '', n, (held, len(uses)), 'item') for n, held, uses in rows], self.icon)
-        if rows and not self.bag.selection():
-            self.bag.selection_set(item_key(rows[0][0]))
+        self.fill_recent()
+        if not self.counts.get(self.item):   # nothing picked yet, or it left your bags
+            self.item = next(iter([*self.recent.get_children(), *self.bag.get_children()]), None)
         self.show_uses()
 
     # ---- all quests ----
@@ -250,9 +287,21 @@ class CatalogPages:
             self.items.item(n, tags=('item', 'held'))
 
     # ---- items you hold ----
+    def fill_recent(self):
+        """The loot you still hold; what you are reading on the right stays when something new drops."""
+        fill(self.recent, [(k, '', item_name(k), (self.counts[k], len(USES[k]), when(t)), 'item')
+                           for k, t in self.loot if self.counts.get(k)], self.icon)
+
+    def pick_item(self, tv, other):
+        """One item is picked across both lists."""
+        if tv.selection():
+            other.selection_set(())
+            self.item = tv.selection()[0]
+            self.show_uses()
+
     def show_uses(self):
-        key = next(iter(self.bag.selection()), None)
-        uses = sorted(USES.get(key, ()), key=lambda u: (not can_do(u[0], self.classes), not u[1], u[0]['name'].lower()))
+        self.uses.heading('#0', text=f'Quests: {item_name(self.item)}' if self.item in USES else 'Quests that name it')
+        uses = sorted(USES.get(self.item, ()), key=lambda u: (not can_do(u[0], self.classes), not u[1], u[0]['name'].lower()))
         fill(self.uses, [(q['name'], '', q['name'], (use(n), q['level'] or '', q['zone'], q['who'] or ', '.join(q['classes'])),
                           'mine' if self.classes and can_do(q, self.classes) else '') for q, n in uses])
 
@@ -272,5 +321,13 @@ if __name__ == '__main__':
     here = {q['name'] for q in search(here=zone_keys('The Ruins of Sebilis - Solo 2 (Adaptive)'))}
     assert here and 'Bone Chips (Kaladim)' in {q['name'] for q in search(here=zone_keys('North Kaladim'))} - here
     assert not search(here=zone_keys('')) and search(here=zone_keys('Clan Crushbone'))
+    class S:
+        def __init__(self, *loot): self.loot = loot
+    old, new = S((1, 'Puppet Strings', 'x', 1, True), (2, 'Bone Chips', 'x', 2, True)), S((3, 'Pearl', 'x', 1, False), (4, 'No Such', 'x', 1, True),
+                                                                               (5, 'Undead Dragon Sinew +2', 'x', 1, True), (6, 'Bone Chips', 'x', 1, True))
+    assert recent_loot([old, new]) == [('bone chips', 6), ('undead dragon sinew', 5), ('puppet strings', 1)]   # sold / no quest: left out
+    assert recent_loot([old, new], 1) == [('bone chips', 6)]
+    day = datetime(2026, 12, 22, 21, 5)
+    assert when(day.timestamp(), day) == '21:05' and when(day.timestamp(), datetime(2026, 12, 23)) == 'Dec 22'
     assert url("Unsar's Glory") == "https://eqlwiki.com/Unsar%27s_Glory"
     print('ok')

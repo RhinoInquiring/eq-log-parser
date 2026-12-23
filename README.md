@@ -93,7 +93,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
     you to the zone you are in, and follows you as you zone. About 180 have a checklist: **Track its steps** adds one to
     Walkthroughs and the overlay (Plane of Sky tests included). The others open on the wiki.
   - **Items you hold**: the items in your `/outputfile inventory` export (plus loot since) that a quest's page names, and
-    which quests those are. "Hand in" = the page says to give it; "Mentioned" = named for any other reason, so check
+    which quests those are. **Just looted** at the top lists the newest ones you kept, so you don't have to search. "Hand in" = the page says to give it; "Mentioned" = named for any other reason, so check
     the page first.
   - `tools/build_catalog.py` rebuilds the list (a few seconds). The app itself never contacts the wiki for it.
 - **Epic items and waypoints**: epic steps that hand you an item you already hold (inventory

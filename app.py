@@ -20,6 +20,7 @@ from icons import Icons
 import dbtab
 import epic
 import mobdb
+import catalog
 import quests
 import update
 from overlay import CustomizeWindow, EpicOverlay, Overlay, QuestOverlay, load_cfg, save_cfg, short
@@ -1347,6 +1348,7 @@ class App:
             qd['bag'] = stamp
             self.quest_tab.set_char(qd['char'], qd['classes'], self.exports, self.bag, counts, stamp)
             self.quest_tab.catalog.set_zone(self.current_zone())
+            self.quest_tab.catalog.set_loot(catalog.recent_loot(p.sessions))
             if self.quest_ov:
                 self.quest_ov.exports, self.quest_ov.bag = self.exports, self.bag
                 self.quest_ov.update(qd)
