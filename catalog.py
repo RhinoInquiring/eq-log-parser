@@ -108,17 +108,18 @@ def use(n):
 
 
 class CatalogPages:
-    """Adds both pages to the Quests tab's notebook. on_track(quest title) opens a quest's steps in the tracker."""
+    """Adds both pages to the Quests tab's notebook. The Quests tab puts its walkthrough pages in self.pages, beside
+    Details; status(quest title) -> None without a walkthrough, else {'done', 'total', 'achieved', 'tracked'}; on_show()
+    is called when the quest shown changes. Call refresh() once those pages are there."""
 
-    def __init__(self, nb, make_tree, on_track):
-        self.nb, self.on_track = nb, on_track
+    def __init__(self, nb, make_tree, status, on_show):
+        self.nb, self.status, self.on_show, self.shown = nb, status, on_show, None
         self.classes, self.counts, self.icon = [], {}, lambda item: ''   # icon is set by the app
         self.loot, self.item = [], None   # recent_loot(); key of the item whose quests are shown
         self.here = None   # the zone you are in, as the log names it
         self.order, self.reverse, self._later = 'name', False, None
         self._browser(make_tree)
         self._held(make_tree)
-        self.refresh()
 
     def _browser(self, make_tree):
         self.page = page = ttk.Frame(self.nb, padding=(8, 8, 8, 4))
@@ -128,7 +129,7 @@ class CatalogPages:
         ttk.Label(bar, text='Search').pack(side='left', padx=(0, 6))
         self.text, self.cls = tk.StringVar(), tk.StringVar(value=MINE)
         self.zone, self.level = tk.StringVar(value=ANY_ZONE), tk.StringVar(value=ANY_LEVEL)
-        self.only_held = tk.BooleanVar()
+        self.only_held, self.only_steps = tk.BooleanVar(), tk.BooleanVar()
         ttk.Entry(bar, textvariable=self.text, width=26).pack(side='left')
         classes = sorted({c for q in CATALOG for c in q['classes']})
         zones = sorted({q['zone'] for q in CATALOG if q['zone']}, key=lambda z: z.removeprefix('The '))
@@ -137,31 +138,39 @@ class CatalogPages:
             box = ttk.Combobox(bar, textvariable=var, values=values, width=w, state='readonly')
             box.pack(side='left', padx=(8, 0))
             box.bind('<<ComboboxSelected>>', lambda e: (e.widget.selection_clear(), self.fill_quests()))
-        ttk.Checkbutton(bar, text='I hold an item for it', variable=self.only_held, command=self.fill_quests).pack(
-            side='left', padx=(10, 0))
+        for text, var in (('Has walkthrough', self.only_steps), ('I hold an item for it', self.only_held)):
+            ttk.Checkbutton(bar, text=text, variable=var, command=self.fill_quests).pack(side='left', padx=(10, 0))
         self.count = ttk.Label(bar, style='Status.TLabel')
         self.count.pack(side='right')
         self.text.trace_add('write', lambda *a: self._typed())
 
         pair = ttk.PanedWindow(page, orient='horizontal')
         pair.pack(fill='both', expand=True)
-        fr, self.quests = make_tree(pair, ('Level', 'Zone', 'Held'), (50, 150, 45), ('Quest', 250))
+        fr, self.quests = make_tree(pair, ('Level', 'Zone', 'Held', 'Steps'), (45, 140, 45, 75), ('Quest', 240))
         pair.add(fr, weight=1)
-        for col, key in (('#0', 'name'), ('Level', 'level'), ('Zone', 'zone'), ('Held', 'held')):
+        for col, key in (('#0', 'name'), ('Level', 'level'), ('Zone', 'zone'), ('Held', 'held'), ('Steps', 'steps')):
             self.quests.heading(col, command=lambda key=key: self.sort(key))
-        self.quests.bind('<<TreeviewSelect>>', lambda e: self.show())
+        self.quests.tag_configure('tracked', foreground=ACCENT, font=('Segoe UI', 10, 'bold'))
+        self.quests.tag_configure('started', foreground=ACCENT)
+        self.quests.tag_configure('complete', foreground=GOOD)
+        self.quests.bind('<<TreeviewSelect>>', lambda e: self.picked() != self.shown and self.show())
         right = ttk.Frame(pair, padding=(12, 0, 0, 0))
-        pair.add(right, weight=1)
-        self.title = ttk.Label(right, style='Title.TLabel', wraplength=520, justify='left')
+        pair.add(right, weight=2)
+        self.title = ttk.Label(right, style='Title.TLabel', wraplength=700, justify='left')
         self.title.pack(anchor='w')
-        btns = ttk.Frame(right)
-        btns.pack(anchor='w', pady=(4, 6))
-        self.track = ttk.Button(btns, command=lambda: self.on_track(self.picked()))
-        self.wiki = ttk.Button(btns, text='Open wiki page', command=lambda: webbrowser.open(url(self.picked())))
+        self.btns = ttk.Frame(right)
+        self.btns.pack(anchor='w', pady=(4, 6))
+        self.wiki = ttk.Button(self.btns, text='Open wiki page', command=lambda: webbrowser.open(url(self.picked())))
         self.wiki.pack(side='left')
-        self.facts = ttk.Frame(right)
+        self.pages = ttk.Notebook(right)
+        self.pages.pack(fill='both', expand=True)
+        details = ttk.Frame(self.pages, padding=(0, 8, 0, 0))
+        self.pages.add(details, text='Details')
+        self.facts = ttk.Frame(details)
         self.facts.pack(fill='x', pady=(0, 6))
-        fr, self.items = make_tree(right, ('Use', 'Held'), (120, 55), ("Items on the quest's page", 260))
+        self.reqs = ttk.Frame(details)   # filled by the Quests tab: achievements and faction needs, checked against yours
+        self.reqs.pack(fill='x', pady=(0, 6))
+        fr, self.items = make_tree(details, ('Use', 'Held'), (120, 55), ("Items on the quest's page", 260))
         self.items.tag_configure('held', foreground=GOOD)
         fr.pack(fill='both', expand=True)
 
@@ -225,7 +234,7 @@ class CatalogPages:
         self._later = self.page.after(200, self.fill_quests)
 
     def sort(self, key):
-        self.reverse = key == self.order and not self.reverse if key != 'held' else True
+        self.reverse = key == self.order and not self.reverse if key not in ('held', 'steps') else True
         self.order = key
         self.fill_quests()
 
@@ -236,9 +245,22 @@ class CatalogPages:
         found = search(self.text.get(), cls, None if pick in (ANY_ZONE, MY_ZONE) else pick, LEVELS[self.level.get()],
                        self.counts if self.only_held.get() else None, zone_keys(self.here or '') if pick == MY_ZONE else None)
         held = {q['name']: len(held_items(q, self.counts)) for q in found}
-        found.sort(key=lambda q: held[q['name']] if self.order == 'held' else
-                   q[self.order].lower() if self.order != 'level' else q['level'], reverse=self.reverse)
-        fill(self.quests, [(q['name'], '', q['name'], (q['level'] or '', q['zone'], held[q['name']] or ''), '') for q in found])
+        st = {q['name']: self.status(q['name']) for q in found}
+        if self.only_steps.get():
+            found = [q for q in found if st[q['name']]]
+        part = {n: s['done'] / s['total'] if s else -1 for n, s in st.items()}   # no walkthrough sorts below 0 steps done
+        found.sort(key={'held': lambda q: held[q['name']], 'steps': lambda q: part[q['name']], 'level': lambda q: q['level']}.get(
+            self.order, lambda q: q[self.order].lower()), reverse=self.reverse)
+        found.sort(key=lambda q: not (st[q['name']] and st[q['name']]['tracked']))   # the tracked quest stays on top
+        rows = []
+        for q in found:
+            s = st[q['name']]
+            tag = '' if not s else 'complete' if s['achieved'] or s['done'] >= s['total'] else 'tracked' if s['tracked'] else \
+                'started' if s['done'] else ''
+            rows.append((q['name'], '', ('▶ ' if s and s['tracked'] else '') + q['name'], (
+                q['level'] or '', q['zone'], held[q['name']] or '',
+                '' if not s else '✓ done' if s['achieved'] else f'{s["done"]}/{s["total"]}'), tag))
+        fill(self.quests, rows)
         where = '' if pick != MY_ZONE else f'{self.here}  ·  ' if self.here else 'No zone in your log yet  ·  '
         self.count.config(text=f'{where}{len(found)} of {len(CATALOG)} quests')
         if found and not self.quests.selection():
@@ -251,7 +273,7 @@ class CatalogPages:
     def open(self, title):
         """Show one quest in 'All quests', whatever the filters were."""
         for var, v in ((self.cls, ANY_CLASS), (self.zone, ANY_ZONE), (self.level, ANY_LEVEL), (self.only_held, False),
-                       (self.text, '')):
+                       (self.only_steps, False), (self.text, '')):
             var.set(v)
         if self._later:
             self.page.after_cancel(self._later)
@@ -264,20 +286,17 @@ class CatalogPages:
     def show(self):
         for w in self.facts.winfo_children():
             w.destroy()
-        self.track.pack_forget()
-        q = BY_TITLE.get(self.picked())
+        self.shown = self.picked()
+        q = BY_TITLE.get(self.shown)
+        self.on_show()
         self.title.config(text=q['name'] if q else 'No quest matches')
         self.wiki.config(state='normal' if q else 'disabled')
         if not q:
             return fill(self.items, [])
-        steps = sum(len(p['steps']) for p in q['parts'])
-        if steps:
-            self.track.config(text=f'Track its {steps} steps' if steps > 1 else 'Track its step')
-            self.track.pack(side='left', padx=(0, 6), before=self.wiki)
         rows = [('Quest giver', ' · '.join(x for x in (q['giver'], q['zone']) if x)), ('Level', str(q['level'] or '')),
                 ('Classes', q['who'] or ', '.join(q['classes'])), ('Faction', q['faction']), ('Other zones', q['zones']),
                 ('Reward', '\n'.join(q['reward'])), ('Era', q['era']),
-                ('Steps', '' if steps else 'No checklist on the wiki: open its page for the walkthrough.')]
+                ('Walkthrough', '' if self.status(q['name']) else 'No checklist on the wiki: open its page to read how it goes.')]
         for i, (k, v) in enumerate((k, v) for k, v in rows if v):
             ttk.Label(self.facts, text=k, style='Status.TLabel').grid(row=i, column=0, sticky='nw', padx=(0, 12))
             ttk.Label(self.facts, text=v, wraplength=430, justify='left').grid(row=i, column=1, sticky='w')

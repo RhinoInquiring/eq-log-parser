@@ -79,26 +79,26 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
     in your loot filter or inventory export: those files have the item id it needs). A dungeon crawl is only recognised
     once completed; tag one you left early yourself.
   - Saved in `.eq-log-parser.db` in your user folder.
-- **Quests tab + quest tracker**: step-by-step walkthroughs of every class's Epic 1.0 and the
-  Crusader's Tests, with progress saved per character. Click a step to check it off. The
-  quest tracker overlay shows either the current and next step or the full walkthrough;
-  for the Crusader's Tests you pick which test you're doing. With the game's exports
-  (`/outputfile achievements` and `/outputfile faction` in game) each quest also shows its
-  achievement (done quests turn green) and the faction standing it needs, checked against yours. Walkthroughs come from the
-  [EQ Legends wiki](https://eqlwiki.com/Crusader%27s_Tests) quest pages;
-  `tools/build_quests.py` rebuilds them. Quests that make an item an epic needs (the Paladin
-  epic's Ghoulbane, SoulFire and Fiery Avenger) are listed under that epic.
-  - **All quests**: about 900 quests from the wiki. Search by name, item, reward, giver or zone; filter by class, zone,
-    level, or only quests you hold an item for. **In my zone** (in the zone list) shows the quests that start in or send
-    you to the zone you are in, and follows you as you zone. About 180 have a checklist: **Track its steps** adds one to
-    Walkthroughs and the overlay (Plane of Sky tests included). The others open on the wiki.
+- **Quests tab + quest tracker**: about 900 quests from the [EQ Legends wiki](https://eqlwiki.com).
+  - **All quests**: search by name, item, reward, giver or zone; filter by class, zone, level, only quests with a
+    walkthrough, or only quests you hold an item for. **In my zone** (in the zone list) shows the quests that start in
+    or send you to the zone you are in, and follows you as you zone.
+  - Pick a quest to see its **Details** on the right. About 180 quests also have a **Walkthrough** page: a checklist with
+    progress saved per character; click a step to check it off (every class's Epic 1.0, the Crusader's Tests and the
+    Plane of Sky tests included; for tests you pick which one you're doing). Class epics have an **Epic items** page too.
+    The other quests open on the wiki.
+  - **Track in overlay** puts a quest in the quest tracker overlay, which shows either the current and next step or the
+    full walkthrough. The tracked quest stays on top of the list.
+  - With the game's exports (`/outputfile achievements` and `/outputfile faction` in game) Details also shows a quest's
+    achievement (done quests turn green) and the faction standing it needs, checked against yours.
   - **Items you hold**: the items in your `/outputfile inventory` export (plus loot since) that a quest's page names, and
-    which quests those are. **Just looted** at the top lists the newest ones you kept, so you don't have to search. "Hand in" = the page says to give it; "Mentioned" = named for any other reason, so check
-    the page first.
-  - `tools/build_catalog.py` rebuilds the list (a few seconds). The app itself never contacts the wiki for it.
+    which quests those are. **Just looted** at the top lists the newest ones you kept, so you don't have to search.
+    "Hand in" = the page says to give it; "Mentioned" = named for any other reason, so check the page first.
+  - `tools/build_catalog.py` rebuilds the quest list and `tools/build_quests.py` the epic walkthroughs (a few seconds
+    each). The app itself never contacts the wiki for them.
 - **Epic items and waypoints**: epic steps that hand you an item you already hold (inventory
   export + loot since) check themselves off once; uncheck one and it stays unchecked. Each
-  epic has an **Items** tab with how many you hold against how many you need. Items another
+  epic has an **Epic items** page with how many you hold against how many you need. Items another
   epic also needs show in orange, with that epic and the combined count. Steps wrap to fit and
   show the icons of the items they hand you (items are listed with icons too). Steps and items show a
   `/way` waypoint from the wiki (mob locations, ground spawns, coordinates in the step);

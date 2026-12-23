@@ -530,58 +530,30 @@ class StepList:
 
 
 class QuestTab:
-    """Quests tab: quest list on the left, the walkthrough as a checklist on the right."""
+    """Quests tab. catalog.py lists the quests and shows their details; this adds the pages for quests with steps:
+    the walkthrough as a checklist and, for class epics, the items it needs."""
 
     def __init__(self, parent_nb, progress, on_change, make_tree):
         self.progress, self.on_change = progress, on_change
         self.char, self.classes = '', []
         self.exports = None   # set by the app once a log is open
         self.bag, self.counts = {}, {}   # bags() output and item key -> how many held, from the inventory export
+        self.want = 0         # page of the right side last clicked: kept from quest to quest where there is one
         self.frame = f = ttk.Frame(parent_nb)
-        self.nb = ttk.Notebook(f)   # Walkthroughs | All quests | Items you hold
+        self.nb = ttk.Notebook(f)   # All quests | Items you hold
         self.nb.pack(fill='both', expand=True)
-        body = ttk.PanedWindow(self.nb, orient='horizontal')
-        self.nb.add(body, text='Walkthroughs')
-        self.catalog = catalog.CatalogPages(self.nb, make_tree, self.track_title)
-
-        left = ttk.Frame(body, padding=(8, 8, 0, 8))
-        body.add(left, weight=0)
-        ttk.Label(left, text='Choose a quest', style='Title.TLabel').pack(anchor='w')
-        ttk.Label(left, text='▶ = shown in the quest tracker · double-click to track', style='Status.TLabel').pack(anchor='w', pady=(0, 6))
-        self.list = ttk.Treeview(left, columns=('cls', 'done'), selectmode='browse', height=20)
-        self.list.heading('#0', text='Quest', anchor='w')
-        self.list.heading('cls', text='Class', anchor='w')
-        self.list.heading('done', text='Progress', anchor='e')
-        self.list.column('#0', width=245)
-        self.list.column('cls', width=110)
-        self.list.column('done', width=90, anchor='e')
-        self.list.tag_configure('group', foreground='#8a909c', font=('Segoe UI', 9, 'bold'))
-        self.list.tag_configure('mine', foreground='#e0a84e')
-        self.list.tag_configure('complete', foreground='#4fbf6a')
-        self.list.tag_configure('tracked', font=('Segoe UI', 10, 'bold'))
-        self.list.pack(fill='both', expand=True)
-        self.list.bind('<Double-1>', lambda e: self.track())
-        self.list.bind('<<TreeviewSelect>>', lambda e: self.show())
-
-        right = ttk.Frame(body, padding=(10, 0, 0, 0))
-        body.add(right, weight=1)
-        bar = ttk.Frame(right)
-        bar.pack(fill='x', pady=(0, 6))
-        self.title = ttk.Label(bar, style='Title.TLabel')
-        self.title.pack(side='left')
-        self.track_btn = ttk.Button(bar, text='Track in overlay', command=self.track)
-        self.track_btn.pack(side='left', padx=(12, 0))
-        self.test_btn = ttk.Button(bar, text='Do this test', command=self.pick_test)
-        ttk.Button(bar, text='Open wiki page', command=lambda: webbrowser.open(self.quest()['url'])).pack(side='right')
-        ttk.Button(bar, text='Reset progress', command=self.reset).pack(side='right', padx=(0, 6))
-        self.hint = ttk.Label(right, style='Status.TLabel')
-        self.hint.pack(anchor='w', pady=(0, 6))
-        self.reqs = ttk.Frame(right)   # achievements + faction needs, rebuilt in show()
-        self.reqs.pack(fill='x', pady=(0, 6))
-        self.pages = ttk.Notebook(right)
-        self.pages.pack(fill='both', expand=True)
-        walk = ttk.Frame(self.pages)
+        self.catalog = c = catalog.CatalogPages(self.nb, make_tree, self.status, self.show)
+        self.reqs, self.pages = c.reqs, c.pages
+        self.track_btn = ttk.Button(c.btns, text='Track in overlay', command=self.track)
+        self.reset_btn = ttk.Button(c.btns, text='Reset progress', command=self.reset)
+        self.pages.bind('<ButtonRelease-1>', lambda e: setattr(self, 'want', self.pages.index('current')))
+        walk = ttk.Frame(self.pages, padding=(0, 8, 0, 0))
         self.pages.add(walk, text='Walkthrough')
+        bar = ttk.Frame(walk)
+        bar.pack(fill='x', pady=(0, 6))
+        self.test_btn = ttk.Button(bar, text='Do this test', command=self.pick_test)
+        self.hint = ttk.Label(bar, style='Status.TLabel', wraplength=600, justify='left')
+        self.hint.pack(side='left')
         st = ttk.Style(self.frame)
         st.configure('Cell.TButton', background='#2f4466', foreground='#dbe7ff', padding=(6, 0), font=('Segoe UI', 9),
                      borderwidth=0, anchor='w')
@@ -590,15 +562,15 @@ class QuestTab:
         self.steps = StepList(walk, self.toggle, self.pick_part, self.copy_way, self.icon)
 
         items = ttk.Frame(self.pages)
-        self.pages.add(items, text='Items')
+        self.pages.add(items, text='Epic items')
         ttk.Label(items, text='Epic items from the wiki zone checklist, counted from your /outputfile inventory export. '
                               'Orange = another epic needs it too, so keep enough for both. '
                               'The waypoint buttons copy a /way to paste in game.',
-                  style='Status.TLabel', wraplength=900, justify='left').pack(anchor='w', pady=(6, 4))
+                  style='Status.TLabel', wraplength=700, justify='left').pack(anchor='w', pady=(6, 4))
         self.items = ttk.Treeview(items, columns=('held', 'zone', 'how', 'way', 'also'), selectmode='browse')
-        for col, text, w, anchor in (('#0', 'Item', 230, 'w'), ('held', 'Held', 60, 'center'), ('zone', 'Zone', 140, 'w'),
-                                     ('how', 'How to get it', 230, 'w'), ('way', 'Waypoint', 170, 'w'),
-                                     ('also', 'Also needed for', 150, 'w')):
+        for col, text, w, anchor in (('#0', 'Item', 190, 'w'), ('held', 'Held', 50, 'center'), ('zone', 'Zone', 120, 'w'),
+                                     ('how', 'How to get it', 170, 'w'), ('way', 'Waypoint', 160, 'w'),
+                                     ('also', 'Also needed for', 110, 'w')):
             self.items.heading(col, text=text, anchor=anchor)
             self.items.column(col, width=w, minwidth=w * 3 // 4, anchor=anchor, stretch=col in ('#0', 'how'))
         self.items.tag_configure('held', foreground='#4fbf6a')
@@ -608,17 +580,23 @@ class QuestTab:
         sb.pack(side='right', fill='y')
         self.item_ways = ttk.Frame(items)              # copy buttons for the selected item's waypoints
         self.item_ways.pack(side='bottom', fill='x', pady=(4, 0))
-        self.item_where = ttk.Label(items, style='Status.TLabel', wraplength=900, justify='left')
+        self.item_where = ttk.Label(items, style='Status.TLabel', wraplength=700, justify='left')
         self.item_where.pack(side='bottom', fill='x', pady=(6, 0))
         self.items.pack(fill='both', expand=True)
         self.items.bind('<<TreeviewSelect>>', lambda e: self.item_selected())
-        self.fill_list()
+        self.catalog.refresh()
 
     def quest(self):
-        sel = self.list.selection()
-        if sel and sel[0] in BY_NAME:
-            self._last = sel[0]
-        return BY_NAME.get(getattr(self, '_last', None), QUESTS[0])
+        """The picked quest's walkthrough, or None."""
+        title = self.catalog.picked()
+        return BY_NAME.get(TITLES.get(title, title))
+
+    def status(self, title):
+        """What the quest list shows of a walkthrough: see CatalogPages."""
+        q = BY_NAME.get(TITLES.get(title, title))
+        return q and {'done': len(self.progress.done(self.char, q['name'])), 'total': sum(len(p['steps']) for p in q['parts']),
+                      'achieved': bool(self.exports) and self.exports.requirements(q)['achieved'],
+                      'tracked': q['name'] == self.progress.active(self.char, self.classes)}
 
     def set_char(self, char, classes, exports=None, bag=None, counts=None, bag_stamp=None):
         stamp = (exports and (exports.ach_mtime, exports.fac_mtime), bag_stamp)
@@ -626,41 +604,35 @@ class QuestTab:
             self.bag, self.counts = bag or {}, counts or {}
             first = (char, classes) != (self.char, self.classes)
             self.char, self.classes, self.exports, self._stamp = char, classes, exports, stamp
-            self.fill_list(select=self.progress.active(char, classes) if first else None)
             self.catalog.update(classes, self.counts)
+            title = next((t for t in catalog.BY_TITLE if TITLES.get(t, t) == self.progress.active(char, classes)), None)
+            if first and self.catalog.quests.exists(title):
+                self.catalog.quests.selection_set(title)
+                self.catalog.quests.yview_moveto(0)   # the tracked quest is the first row
 
-    def fill_list(self, select=None):
-        keep = select or (self.quest()['name'] if self.list.get_children() else None)
-        self.list.delete(*self.list.get_children())
-        active = self.progress.active(self.char, self.classes)
-        order = [x for q in QUESTS if not q['for'] for x in [q] + [p for p in QUESTS if p['for'] == q['name']]]
-        groups = [('ADDED FROM ALL QUESTS', self.progress.added(self.char)),
-                  ('YOUR CLASSES', [q for q in order if q['class'] in self.classes]),
-                  ('OTHER CLASSES', [q for q in order if q['class'] not in self.classes])]
-        for label, qs in groups:
-            if not qs:
-                continue
-            g = self.list.insert('', 'end', text=label, open=True, tags=('group',))
-            for q in qs:
-                total = sum(len(p['steps']) for p in q['parts'])
-                done = len(self.progress.done(self.char, q['name']))
-                achieved = bool(self.exports) and self.exports.requirements(q)['achieved']
-                tags = ('complete',) if achieved or done >= total else ('mine',) if q['class'] in self.classes else ()
-                self.list.insert(g, 'end', iid=q['name'], text=('▶ ' if q['name'] == active else '   ') + ('↳ ' if q['for'] else '') + q['name'],
-                                 values=(q['class'], '✓ achieved' if achieved else f'{done}/{total}  {100 * done // total}%'),
-                                 tags=tags + (('tracked',) if q['name'] == active else ()))
-        keep = keep if keep and self.list.exists(keep) else active   # an added quest is gone after a reset
-        self.list.selection_set(keep)
-        self.list.see(keep)
-        self.show()
+    def fill_list(self):
+        """Redraw after progress changed here or in the overlay."""
+        self.catalog.fill_quests()
 
     def show(self):
+        """Fill the walkthrough pages for the picked quest, or hide them if it has none."""
         q = self.quest()
+        for w in self.reqs.winfo_children():
+            w.destroy()
+        self.reqs.config(height=1)   # an emptied frame keeps its old height otherwise
+        for i, there in ((1, bool(q)), (2, bool(q and q['epic']))):
+            self.pages.tab(i, state='normal' if there else 'hidden')
+        self.pages.select(self.want if self.pages.tab(self.want, 'state') == 'normal' else 1 if q and self.want else 0)
+        self.track_btn.pack_forget()
+        self.reset_btn.pack_forget()
+        if not q:
+            return
+        self.track_btn.pack(side='left', padx=(0, 6), before=self.catalog.wiki)
+        self.reset_btn.pack(side='left', padx=(6, 0))
         done = self.progress.done(self.char, q['name'])
         part, now, nxt = self.progress.now_next(self.char, q['name'])
-        self.title.config(text=q['name'])
         if q['free']:
-            self.test_btn.pack(side='left', padx=(6, 0))
+            self.test_btn.pack(side='left', padx=(0, 10), before=self.hint)
             self.hint.config(text=f'Any order. Doing: {q["parts"][part]["title"]}  ·  click a test\'s heading to switch  ·  '
                                   'click a step to check it off')
         else:
@@ -675,8 +647,6 @@ class QuestTab:
                               else 'Track in overlay')
 
     def show_reqs(self, q):
-        for wdg in self.reqs.winfo_children():
-            wdg.destroy()
         GOOD, BAD, DIM = '#4fbf6a', '#e06c5a', '#8a909c'
         rows = []
         if self.exports:
@@ -694,17 +664,15 @@ class QuestTab:
                              + ' in game to check these', DIM))
         for i, (kind, text, color) in enumerate(rows):
             ttk.Label(self.reqs, text=kind, style='Status.TLabel').grid(row=i, column=0, sticky='nw', padx=(0, 10))
-            ttk.Label(self.reqs, text=text, foreground=color, wraplength=900, justify='left').grid(
+            ttk.Label(self.reqs, text=text, foreground=color, wraplength=600, justify='left').grid(
                 row=i, column=1, sticky='w')
 
     def show_items(self, q):
         self.items.delete(*self.items.get_children())
         rows = item_rows(q, self.counts)
         if not rows:
-            self.pages.tab(1, state='hidden')
             self.item_btns.later()
             return
-        self.pages.tab(1, state='normal')
         have = 0
         for r, held, need, others in sorted(rows, key=lambda x: (x[1] >= x[2], x[0]['item'])):
             total = need + sum(n for _, n in others)
@@ -716,7 +684,7 @@ class QuestTab:
                               image=self.icon(r['item']),
                               values=(f'{held}/{total if others else need}', item_zone(r), r['how'],
                                       ways[0] + (f'  (+{len(ways) - 1} more)' if len(ways) > 1 else '') if ways else '', also))
-        self.pages.tab(1, text=f'Items  {have}/{len(rows)}' if rows else 'Items')
+        self.pages.tab(2, text=f'Epic items  {have}/{len(rows)}')
         self.item_btns.later()
 
     def icon(self, item):
@@ -771,16 +739,8 @@ class QuestTab:
             self.changed()
 
     def track(self):
-        self.progress.set_active(self.char, self.quest()['name'])
+        self.progress.add(self.char, self.quest()['name'])
         self.changed()
-
-    def track_title(self, title):
-        """'Track its steps' in 'All quests': show the quest under Walkthroughs and in the overlay."""
-        name = TITLES.get(title, title)
-        self.progress.add(self.char, name)
-        self.fill_list(select=name)
-        self.nb.select(0)
-        self.on_change()
 
     def pick_test(self):
         """'Do this test': the test of the heading or step clicked last."""
