@@ -1,23 +1,50 @@
 """Quests tab pages 'All quests' (every quest on the wiki, filtered) and 'Items you hold' (what in your inventory
 export is named on a quest's page). Facts come from quest_catalog.py."""
+import re
 import tkinter as tk
 import webbrowser
 from tkinter import ttk
 from urllib.parse import quote
 
 from dbtab import fill
-from epic import item_key
+from epic import item_key, zone_key
 from quest_catalog import CATALOG
 
 WIKI = 'https://eqlwiki.com/'
 ACCENT, GOOD = '#e0a84e', '#4fbf6a'
+# other names the wiki has for a zone -> the game's (as zone_key writes them); a city's bare name = each of its zones
+ZONE_ALIASES = {
+    'kelethin': 'greater faydark', 'crushbone': 'clan crushbone', 'kerra island': 'kerra isle', 'thurgadin': 'city of thurgadin', 'charasis': 'howling stones',
+    'qeynos aqueducts': 'qeynos aqueduct system', 'neriak commons': 'neriak - commons', 'old sebilis': 'ruins of sebilis',
+    'neriak foreign quarter': 'neriak - foreign quarter', 'mistmoore castle': 'castle of mistmoore', 'unrest': 'estate of unrest',
+    'northern karana': 'northern plains of karana', 'north karana': 'northern plains of karana',
+    'southern karana': 'southern plains of karana', 'west karana': 'western plains of karana',
+    'eastern karana': 'eastern plains of karana', "beholder's maze": 'gorge of king xorbb', 'dalnir': 'crypt of dalnir',
+    'clan runnyeye': 'liberated citadel of runnyeye', 'runnyeye citadel': 'liberated citadel of runnyeye',
+    'cazic thule': 'temple of cazic-thule', 'west cabilis': 'cabilis', 'cabilis west': 'cabilis', 'highpass': 'highpass hold',
+    'commonlands': 'east commonlands', 'burning wood': 'burning woods', 'wakening lands': 'wakening land',
+    'northern ro': 'northern desert of ro', 'south ro': 'southern desert of ro', "solusek's eye (sol a)": "solusek's eye",
+    'qeynos': 'south qeynos|north qeynos', 'freeport': 'north freeport|west freeport|east freeport',
+    'felwithe': 'northern felwithe|southern felwithe', 'kaladim': 'northern kaladim|south kaladim',
+    'neriak': 'neriak - commons|neriak - foreign quarter|neriak - third gate',
+}
+
+
+def zone_keys(names):
+    """Keys of the zones in 'Halas, West Karana', the same for the wiki's and the game's names."""
+    keys = (zone_key(z).removeprefix('reinforced ') for z in re.split(r', ?| \| | and | or ', names) if z)
+    return {k for z in keys for k in ZONE_ALIASES.get(z, z).split('|')}
+
+
 BY_TITLE = {q['name']: q for q in CATALOG}
 USES = {}   # item key -> [(quest, how many you hand in, 0 = only mentioned)]
 for _q in CATALOG:
     for _name, _n in _q['items'].items():
         USES.setdefault(item_key(_name), []).append((_q, _n))
+    _q['at'] = zone_keys(_q['zone']) | zone_keys(_q['zones'])   # where it starts and where it sends you
     _q['text'] = '\n'.join([_q['name'], _q['zone'], _q['giver'], *_q['reward'], *_q['items']]).lower()
 MINE, ANY_CLASS, ANY_ZONE, ANY_LEVEL = 'My classes', 'Any class', 'Any zone', 'Any level'
+MY_ZONE = 'In my zone'
 LEVELS = {ANY_LEVEL: (0, 999), **{f'Level {a}-{a + 9}': (a, a + 9) for a in range(1, 60, 10)}}
 
 
@@ -34,11 +61,11 @@ def held_items(q, counts):
     return [n for n in q['items'] if counts.get(item_key(n))]
 
 
-def search(text='', classes=(), zone=None, levels=(0, 999), counts=None):
-    """Quests that match; counts = item key -> how many held, to keep only quests you hold an item for."""
+def search(text='', classes=(), zone=None, levels=(0, 999), counts=None, here=None):
+    """Quests that match; zone = where it starts, here = zone_keys() it starts in or sends you to; counts = item key -> how many held, to keep only quests you hold an item for."""
     words = text.lower().split()
     return [q for q in CATALOG if all(w in q['text'] for w in words) and can_do(q, classes)
-            and (not zone or q['zone'] == zone) and levels[0] <= q['level'] <= levels[1]
+            and (not zone or q['zone'] == zone) and (here is None or here & q['at']) and levels[0] <= q['level'] <= levels[1]
             and (counts is None or held_items(q, counts))]
 
 
@@ -63,6 +90,7 @@ class CatalogPages:
     def __init__(self, nb, make_tree, on_track):
         self.nb, self.on_track = nb, on_track
         self.classes, self.counts, self.icon = [], {}, lambda item: ''   # icon is set by the app
+        self.here = None   # the zone you are in, as the log names it
         self.order, self.reverse, self._later = 'name', False, None
         self._browser(make_tree)
         self._held(make_tree)
@@ -80,7 +108,7 @@ class CatalogPages:
         ttk.Entry(bar, textvariable=self.text, width=26).pack(side='left')
         classes = sorted({c for q in CATALOG for c in q['classes']})
         zones = sorted({q['zone'] for q in CATALOG if q['zone']}, key=lambda z: z.removeprefix('The '))
-        for var, values, w in ((self.cls, [MINE, ANY_CLASS, *classes], 14), (self.zone, [ANY_ZONE, *zones], 23),
+        for var, values, w in ((self.cls, [MINE, ANY_CLASS, *classes], 14), (self.zone, [ANY_ZONE, MY_ZONE, *zones], 23),
                                (self.level, list(LEVELS), 12)):
             box = ttk.Combobox(bar, textvariable=var, values=values, width=w, state='readonly')
             box.pack(side='left', padx=(8, 0))
@@ -133,6 +161,13 @@ class CatalogPages:
         self.classes, self.counts = list(classes), counts
         self.refresh()
 
+    def set_zone(self, zone):
+        """Called every tick with the zone you are in; the list follows you when 'In my zone' is picked."""
+        if zone != self.here:
+            self.here = zone
+            if self.zone.get() == MY_ZONE:
+                self.fill_quests()
+
     def refresh(self):
         self.fill_quests()
         rows = held_rows(self.counts)
@@ -160,13 +195,15 @@ class CatalogPages:
     def fill_quests(self):
         self._later = None
         cls = {MINE: self.classes, ANY_CLASS: []}.get(self.cls.get(), [self.cls.get()])
-        found = search(self.text.get(), cls, None if self.zone.get() == ANY_ZONE else self.zone.get(),
-                       LEVELS[self.level.get()], self.counts if self.only_held.get() else None)
+        pick = self.zone.get()
+        found = search(self.text.get(), cls, None if pick in (ANY_ZONE, MY_ZONE) else pick, LEVELS[self.level.get()],
+                       self.counts if self.only_held.get() else None, zone_keys(self.here or '') if pick == MY_ZONE else None)
         held = {q['name']: len(held_items(q, self.counts)) for q in found}
         found.sort(key=lambda q: held[q['name']] if self.order == 'held' else
                    q[self.order].lower() if self.order != 'level' else q['level'], reverse=self.reverse)
         fill(self.quests, [(q['name'], '', q['name'], (q['level'] or '', q['zone'], held[q['name']] or ''), '') for q in found])
-        self.count.config(text=f'{len(found)} of {len(CATALOG)} quests')
+        where = '' if pick != MY_ZONE else f'{self.here}  ·  ' if self.here else 'No zone in your log yet  ·  '
+        self.count.config(text=f'{where}{len(found)} of {len(CATALOG)} quests')
         if found and not self.quests.selection():
             self.quests.selection_set(found[0]['name'])
         self.show()
@@ -230,5 +267,10 @@ if __name__ == '__main__':
     assert sky in search(counts={'wind rune meda': 1}) and sky not in search(counts={'torch': 1})
     rows = held_rows({'bone chips': 9, 'undead dragon sinew': 1, 'no such item': 1})
     assert [r[:2] for r in rows] == [('Undead Dragon Sinew', 1), ('Bone Chips', 9)] and len(rows[1][2]) > 5
+    assert zone_keys('Kelethin') == zone_keys('The Greater Faydark') and zone_keys('West Karana') == zone_keys('The Western Plains of Karana')
+    assert zone_keys('Halas, The Feerrott') == {'halas', 'feerrott'} and zone_keys('Kaladim') > zone_keys('South Kaladim')
+    here = {q['name'] for q in search(here=zone_keys('The Ruins of Sebilis - Solo 2 (Adaptive)'))}
+    assert here and 'Bone Chips (Kaladim)' in {q['name'] for q in search(here=zone_keys('North Kaladim'))} - here
+    assert not search(here=zone_keys('')) and search(here=zone_keys('Clan Crushbone'))
     assert url("Unsar's Glory") == "https://eqlwiki.com/Unsar%27s_Glory"
     print('ok')

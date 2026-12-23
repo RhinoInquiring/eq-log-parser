@@ -89,7 +89,8 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   `tools/build_quests.py` rebuilds them. Quests that make an item an epic needs (the Paladin
   epic's Ghoulbane, SoulFire and Fiery Avenger) are listed under that epic.
   - **All quests**: about 900 quests from the wiki. Search by name, item, reward, giver or zone; filter by class, zone,
-    level, or only quests you hold an item for. About 180 have a checklist: **Track its steps** adds one to
+    level, or only quests you hold an item for. **In my zone** (in the zone list) shows the quests that start in or send
+    you to the zone you are in, and follows you as you zone. About 180 have a checklist: **Track its steps** adds one to
     Walkthroughs and the overlay (Plane of Sky tests included). The others open on the wiki.
   - **Items you hold**: the items in your `/outputfile inventory` export (plus loot since) that a quest's page names, and
     which quests those are. "Hand in" = the page says to give it; "Mentioned" = named for any other reason, so check

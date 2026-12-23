@@ -652,20 +652,20 @@ class App:
                 break
         return counts, names
 
+    def current_zone(self):
+        return next((s.zones[-1] for s in reversed(self.parser.sessions) if s.zones), None)
+
     def epic_data(self):
         """Current zone, classes from /who, and items held: inventory export + anything looted since it."""
         p, inv = self.parser, self.inventory
         inv.refresh()
         since = inv.mtime or 0
         have = set(inv.keys)
-        zone = None
         for s in reversed(p.sessions):
             have.update(epic.item_key(item) for t, item, _, _, kept in s.loot if kept and t > since)
-            if zone is None and s.zones:
-                zone = s.zones[-1]
-            if s.end < since and zone:
+            if s.end < since:
                 break
-        return {'char': os.path.basename(self.path)[6:-4], 'zone': zone, 'have': have, 'classes': [epic.CLASSES[a] for a in p.classes if a in epic.CLASSES],
+        return {'char': os.path.basename(self.path)[6:-4], 'zone': self.current_zone(), 'have': have, 'classes': [epic.CLASSES[a] for a in p.classes if a in epic.CLASSES],
                 'export_age': time.time() - inv.mtime if inv.mtime else None}
 
     # ---- log reading ----
@@ -1346,6 +1346,7 @@ class App:
                 self.progress.mark_held(qd['char'], self.bag)
             qd['bag'] = stamp
             self.quest_tab.set_char(qd['char'], qd['classes'], self.exports, self.bag, counts, stamp)
+            self.quest_tab.catalog.set_zone(self.current_zone())
             if self.quest_ov:
                 self.quest_ov.exports, self.quest_ov.bag = self.exports, self.bag
                 self.quest_ov.update(qd)
