@@ -60,6 +60,14 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   click-through and which cards to show. Drag to move, corner to resize.
   **Overlays → Customize DPS meter…** picks the sections, their order, a vertical or horizontal layout,
   and whether cards sit across in a row or down as a list.
+- **Respawn timers**: an overlay with a countdown for each named mob you kill in the zone you are in. The time is the
+  shortest gap seen between your own kills of it, so a mob can be up earlier than shown, and it gets better as you farm. `~` marks a mob
+  you have not timed yet (it borrows the zone's usual time), `≤` a time measured across visits. Right-click a mob to set
+  its time yourself. Only for the open world and private zones: raids and dungeon crawls have no respawns. The log does
+  not say that a zone is a crawl until you finish it, so right-click → This is a dungeon crawl when you start one.
+- **Alerts** (Overlays → Alerts, off at first): a banner over the game and a sound when you are stunned or summoned,
+  get a tell, /con a rare creature, or a respawn timer runs out. Optional: resists, interrupts, buffs fading, and any
+  text of your own. **Customize alerts…** picks which, their sounds and where the banner sits.
 - **Epic tracker**: a second overlay listing the Epic 1.0 quest items for the zone you are in,
   your classes first (read from `/who`), with a ✓ on items you have. "Have" comes from the
   game's inventory export (type `/outputfile inventory` in game) plus anything looted since.

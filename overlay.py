@@ -120,6 +120,7 @@ class Overlay:
         self._load(cfg)
         self.top = t = tk.Toplevel(root)
         t.overrideredirect(True)
+        t.protocol('WM_DELETE_WINDOW', lambda: self.close())   # Alt+F4
         t.attributes('-topmost', True)
         t.attributes('-alpha', self.alpha)
         geo = cfg.get('geometry', '340x300+80+80')

@@ -162,6 +162,10 @@ class Recorder:
 
 
 # ---- reading ----
+# Visit.mode in SQL
+MODE_SQL = "COALESCE(tag, CASE WHEN size != '' THEN 'raid' WHEN crawl THEN 'crawl' WHEN instance THEN 'instance' ELSE 'open' END)"
+
+
 class Visit:
     __slots__ = ('id', 'start', 'end', 'zone', 'base', 'size', 'tier', 'mode', 'crawl', 'party', 'tag', 'kills', 'loot',
                  'cons')

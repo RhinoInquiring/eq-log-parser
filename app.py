@@ -12,6 +12,7 @@ import tkinter as tk
 from datetime import datetime
 from tkinter import filedialog, ttk
 
+import alerts
 import applog
 from applog import log
 from charts import REST, TAKEN, YOU, BarList, Timeline
@@ -22,6 +23,7 @@ import epic
 import mobdb
 import catalog
 import quests
+import timers
 import update
 from overlay import CustomizeWindow, EpicOverlay, Overlay, QuestOverlay, load_cfg, save_cfg, short
 
@@ -404,6 +406,8 @@ class App:
         self.epic, self.inventory, self.custom, self.quest_ov = None, None, None, None
         self.progress = quests.Progress()
         self.lock = threading.Lock()
+        self.timer_ov = self.alerts_win = None
+        self.alerts = alerts.Alerts()
         self.db = self.recorder = None   # mob database; None if its file cannot be used
         try:
             self.db = mobdb.connect()
@@ -431,18 +435,22 @@ class App:
         # app controls sit on the right of the section tab row
         ctl = ttk.Frame(root)
         ctl.place(in_=sections, relx=1.0, x=-10, y=6, anchor='ne')   # follows the tab row below the update banner
-        self.show_dps, self.show_epic, self.show_quest = (tk.BooleanVar(value=False) for _ in range(3))
+        self.show_dps, self.show_epic, self.show_quest, self.show_timers = (tk.BooleanVar(value=False) for _ in range(4))
+        self.alerts_on = tk.BooleanVar(value=self.alerts.s['on'])
         self.click_through = tk.BooleanVar(value=False)
         ov = ttk.Menubutton(ctl, text='Overlays')
         m = tk.Menu(ov, tearoff=0)
         m.add_checkbutton(label='DPS meter', variable=self.show_dps, command=self.toggle_overlay)
         m.add_checkbutton(label='Epic item tracker', variable=self.show_epic, command=self.toggle_epic)
         m.add_checkbutton(label='Quest tracker', variable=self.show_quest, command=self.toggle_quest)
+        m.add_checkbutton(label='Respawn timers', variable=self.show_timers, command=self.toggle_timers)
+        m.add_checkbutton(label='Alerts', variable=self.alerts_on, command=self.toggle_alerts)
         m.add_separator()
+        m.add_command(label='Customize alerts…', command=self.customize_alerts)
         m.add_command(label='Customize DPS meter…', command=self.customize)
         m.add_checkbutton(label='Click-through (clicks go to the game)', variable=self.click_through,
                           command=lambda: [w.set_click_through(self.click_through.get())
-                                           for w in (self.overlay, self.epic, self.quest_ov) if w])
+                                           for w in (self.overlay, self.epic, self.quest_ov, self.timer_ov) if w])
         ov['menu'] = m
         ov.pack(side='left')
         ttk.Button(ctl, text='Open log…', command=self.open).pack(side='left', padx=(6, 0))
@@ -532,7 +540,10 @@ class App:
             self.toggle_epic()
         if load_cfg().get('quest_open'):
             self.toggle_quest()
+        if load_cfg().get('timers_open'):
+            self.toggle_timers()
         self.tick()
+        self.poll_alerts()
 
     # ---- tiles ----
     def build_tiles(self):
@@ -631,6 +642,89 @@ class App:
         self.quest_ov = None
         self.show_quest.set(False)
         self._remember_overlay(False, 'quest_open')
+
+    # ---- respawn timers and alerts ----
+    def toggle_timers(self):
+        if self.timer_ov:
+            self.timer_ov.close()
+        else:
+            self.timer_ov = timers.TimerOverlay(self.root, self._timers_closed)
+            self.timer_ov.on_crawl = self.tag_crawl
+            self.show_timers.set(True)
+            self._remember_overlay(True, 'timers_open')
+
+    def _timers_closed(self):
+        self.timer_ov = None
+        self.show_timers.set(False)
+        self._remember_overlay(False, 'timers_open')
+
+    def timer_data(self):
+        """Respawn timers for the zone you are in, or None. Call under the lock."""
+        rec, p = self.recorder, self.parser
+        if not (rec and p.live and rec.visit is not None):
+            return None
+        key = (id(rec), self.db.total_changes, rec.visit)
+        if key != getattr(self, '_timer_key', None):   # a kill, a /con, a new zone or a changed tag
+            zone, base, inst, mode = self.db.execute(f'SELECT zone, base, instance, {mobdb.MODE_SQL} FROM visits WHERE id=?', (rec.visit,)).fetchone()
+            up = {m.lower(): t for m, t in self.db.execute('SELECT mob, MAX(t) FROM cons WHERE visit=? GROUP BY mob', (rec.visit,))}
+            self._timer_key, self._timer_src = key, (timers.kill_rows(self.db, base), (inst, zone), base, up, mode)
+        rows, here, base, up, mode = self._timer_src
+        f, now = p.fight, self.now()
+        if f:   # a mob in a fight that began after its last kill is up
+            up = {**up, **{n.lower(): f.start for k in f.edges for n in k[:2]}}
+        own = (self.timer_ov.times if self.timer_ov else self.timer_times()).get(base, {})
+        return {'zone': here[1], 'base': base, 'mode': mode, 'now': now,
+                'rows': timers.timers(rows, rec.visit, here, now, own, up) if mode in timers.MODES else []}
+
+    def tag_crawl(self, on):
+        """The log only shows a dungeon crawl once it is finished, so you can say it is one."""
+        with self.lock:
+            mobdb.tag_visit(self.db, self.recorder.visit, 'crawl' if on else None)
+            self.db.commit()
+            self.recorder.changes += 1   # redraw the Database tab
+            td = self.timer_data()
+        self.timer_ov.update(td)
+
+    @staticmethod
+    def timer_times():
+        return load_cfg().get(timers.TimerOverlay.KEY, {}).get('times', {})
+
+    def due_alerts(self, td):
+        """One alert per timer, as it runs out (not for ones that ran out while the app was closed)."""
+        seen = self._due = getattr(self, '_due', set())
+        for r in td['rows']:
+            k = (r['mob'], r['killed'])
+            if r['due'] and 0 <= td['now'] - r['due'] < 10 and k not in seen:
+                seen.add(k)
+                self.alerts.spawn(r['mob'], td['now'])
+
+    def toggle_alerts(self):
+        self.alerts.s['on'] = self.alerts_on.get()
+        self.alerts.save()
+        if self.alerts_win and self.alerts_win.top.winfo_exists():
+            self.alerts_win.build()
+
+    def customize_alerts(self):
+        if self.alerts_win and self.alerts_win.top.winfo_exists():
+            self.alerts_win.top.lift()
+        else:
+            self.alerts_win = alerts.AlertsWindow(self.root, self.alerts, self.alert_banner(),
+                                                  lambda: self.alerts_on.set(self.alerts.s['on']))
+
+    def alert_banner(self):
+        self.alert_bar = getattr(self, 'alert_bar', None) or alerts.Banner(self.root, self.alerts)
+        return self.alert_bar
+
+    def poll_alerts(self):
+        """Show what the reader thread queued; faster than tick(), a stun is over in seconds."""
+        try:
+            while self.alerts.queue:
+                text, sound = self.alerts.queue.popleft()
+                self.alert_banner().show(text)
+                alerts.play(sound)
+        except Exception:
+            log.exception('Could not show an alert')
+        self.root.after(100, self.poll_alerts)
 
     def quests_changed(self):
         if self.quest_ov:
@@ -744,6 +838,8 @@ class App:
                             parser.feed(ln)
                             if rec:
                                 rec.feed(ln)
+                            if parser.live:
+                                self.alerts.check(ln[27:].rstrip(), parser.last_t)
                         except sqlite3.Error:
                             log.exception('Mob database error; not recording until the app is restarted')
                             rec = None
@@ -1305,6 +1401,7 @@ class App:
                           bool(s.fights) or i == last) for i, s in enumerate(p.sessions[first:], first)]
                 ov = self.overlay and self.overlay_data()
                 ep = self.epic and self.epic_data()
+                td = (self.timer_ov or self.alerts.s['on']) and self.timer_data()
                 lines, is_live, stance, invoke = p.lines, p.live, p.stance, p.invocation
                 key = (len(p.fights), p.fight and p.fight.end)   # gem 1 from this session's Spellblade procs
                 if key != getattr(self, '_gem_key', None) and p.sessions:
@@ -1337,6 +1434,10 @@ class App:
             if self.epic:
                 self.epic.class_icon, self.epic.item_icon = self.icons.class_icon, self.icons.item_icon
                 self.epic.update(ep)
+            if self.timer_ov:
+                self.timer_ov.update(td)
+            if td:
+                self.due_alerts(td)
             qd = {'char': os.path.basename(self.path)[6:-4], 'classes': [epic.CLASSES[a] for a in p.classes if a in epic.CLASSES]}
             self.exports.refresh()
             qd['exports'] = (self.exports.ach_mtime, self.exports.fac_mtime)   # redraw the overlay when they change
