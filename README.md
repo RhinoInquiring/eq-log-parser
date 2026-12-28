@@ -61,6 +61,10 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   click-through and which cards to show. Drag to move, corner to resize.
   **Overlays → Customize DPS meter…** picks the sections, their order, a vertical or horizontal layout,
   and whether cards sit across in a row or down as a list.
+- **AAs tab**: unspent points, AAs per hour for every session, and what you bought. Type `/alternateadv list` in game once
+  to also see every ability with its text, the ones that have a next rank and what it costs. The game prints no rank numbers, and lists
+  a maxed ability just like one you never bought, so a rank shows only when you bought it with the log on. At the level cap the
+  log has no XP %, so the XP / hour tile and the overlay's experience card show AAs instead.
 - **Factions tab**: your standing with every faction, kept current: the game's export (type `/outputfile faction` in
   game once) plus every change in your log since. Shows what this session gained or lost, per hour, and how far the next
   level is. The quests' faction checks use the same live numbers. Pick a faction to see what raises and lowers it: your own

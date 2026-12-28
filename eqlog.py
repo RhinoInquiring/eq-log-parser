@@ -1,6 +1,7 @@
 """EverQuest Legends log parser: fights (encounters) and play sessions."""
 import os
 import re
+from bisect import bisect_left, bisect_right
 from datetime import datetime
 
 FIGHT_GAP = 10       # out-of-combat countdown: fight ends 10 s after the last mob dies with no new damage
@@ -56,6 +57,10 @@ RE_MERGED = re.compile(r'^You have successfully merged two items together to cre
 RE_DESTROYED = re.compile(r'^You successfully destroyed (\d+) (.+)\.$')
 RE_OFFERED = re.compile(r'^You offered (\d+) (.+) to (.+)\.$')   # not '1,000 Platinum'
 RE_TRADED = re.compile(r'^You complete the trade with (.+)\.$')
+RE_AA = re.compile(r'^You have gained (an|\d+) ability points?(?:\(s\))?!\s+You now have (\d+) ability point')
+RE_AA_BUY = re.compile(r'^You have (?:improved (.+) (\d+)|gained the ability "(.+)") at a cost of (\d+) ability points?\.')
+RE_AA_REFUND = re.compile(r'^You have been refunded (\d+) AA points? for the alternate ability (.+)\.$')
+RE_AA_ROW = re.compile(r'^Ability #(\d+): (.+)$')   # '/alternateadv list': this, 'Description: ...' (some more lines), 'Cost per Level: 3'
 RE_FACTION = re.compile(r'^Your faction standing with (.+?) (?:has been adjusted by (-?\d+)|could not possibly get any (better|worse))\.')
 RE_WHO = re.compile(r'^\[\d+ ([A-Z]{3}(?:/[A-Z]{3})*)\] (\S+) ')   # /who: '[55 SHD/MNK/SHM] Name (Race) ...'
 RE_STANCE = re.compile(r'^You assume an? (.+?) stance\.$')
@@ -163,6 +168,13 @@ class Parser:
         self.stance = self.invocation = None   # yours, from the latest switch; None until the log shows one
         self.zone = None         # zone you are in, carried into a new session until the next zone line
         self.bag = []            # (t, item, what, how many) of changes to your bags, oldest first; see epic.Inventory.live
+        self.aa_gains = []       # (t, points, unspent points then), oldest first
+        self.aa_buys = []        # (t, ability, rank, cost); rank 0 = refunded; ability None = every one was reset
+        self.aa_unspent = None   # points not spent; None = not known: no gain in the log yet, or all were reset since
+        self.aa_list, self.aa_list_t, self.aa_list_classes = [], 0, []   # [id, ability, what it does, cost] of the latest list
+        self._aa_row = None      # the row of that list still being read
+        self.used = set()        # abilities you activated
+        self.xp_bare, self.xp_stated = [], []   # when XP lines gave no % (at the level cap) / gave one
         self._offers = []        # (to whom, item, how many) in the trade window, until it completes or is cancelled
         self.factions = []       # (t, faction, change, or 'better' / 'worse' = already at that end), oldest first
         self._fac_end = {}       # faction -> the end its last line said it is at
@@ -190,6 +202,8 @@ class Parser:
         self.hit = None
         line = line.rstrip('\r\n')
         if len(line) < 28 or line[0] != '[' or line[25] != ']':
+            if self._aa_row:   # a description's further lines have no time
+                self._aa_row[2] += '\n' + line
             return
         self.lines += 1
         ts = line[1:25]
@@ -212,6 +226,9 @@ class Parser:
                 s.visits.append([self.zone, t])
         s.end = t
 
+        if self._aa_row or msg.startswith('Ability #'):
+            if self._aa_line(t, msg):
+                return
         if msg[:1] == '[' and (m := RE_WHO.match(msg)) and m[2] == self.me:
             self.classes = m[1].split('/')
             return
@@ -276,7 +293,10 @@ class Parser:
             elif m := RE_SLAIN_BY.match(msg):
                 self._kill(t, self._norm(m[1]), self._norm(m[2]))
         elif 'experience' in msg:
-            if (m := RE_XP.match(msg)) and m[1]:
+            m = RE_XP.match(msg)
+            if m:
+                (self.xp_stated if m[1] else self.xp_bare).append(t)
+            if m and m[1]:
                 s.xp += float(m[1])
                 if self.fight and not self.fight.over(t):
                     self.fight.xp += float(m[1])
@@ -300,6 +320,19 @@ class Parser:
         elif msg.startswith('You successfully destroyed'):
             if m := RE_DESTROYED.match(msg):
                 self.bag.append((t, m[2], 'gone', int(m[1])))
+        elif msg.startswith('You activate '):
+            self.used.add(msg[13:].rstrip('.'))
+        elif 'ability point' in msg:
+            if m := RE_AA.match(msg):
+                self.aa_gains.append((t, 1 if m[1] == 'an' else int(m[1]), int(m[2])))
+                self.aa_unspent = int(m[2])
+            elif m := RE_AA_BUY.match(msg):
+                self._aa_buy(t, m[1] or m[3], int(m[2] or 1), int(m[4]))
+        elif msg.startswith('You have been refunded'):
+            if m := RE_AA_REFUND.match(msg):
+                self._aa_buy(t, m[2], 0, -int(m[1]))
+        elif msg.startswith("Your AA's have been reset"):
+            self._aa_buy(t, None, 0, 0)
         elif msg.startswith('You offered '):
             if m := RE_OFFERED.match(msg):
                 self._offers = [o for o in self._offers if o[0] == m[3]] + [(m[3], m[2], int(m[1]))]
@@ -325,6 +358,43 @@ class Parser:
                     s.zones.append(m[1])
                 if not s.visits or s.visits[-1][0] != m[1]:   # same zone again (death, /camp) = same visit
                     s.visits.append([m[1], t])
+
+    def _aa_buy(self, t, name, rank, cost):
+        self.aa_buys.append((t, name, rank, cost))
+        if not rank:
+            self.used -= {name} if name else self.used.copy()
+        self.aa_unspent = None if name is None or self.aa_unspent is None else self.aa_unspent - cost
+
+    def _aa_line(self, t, msg):
+        """A line of '/alternateadv list'. False: it is something else, printed in between."""
+        if m := RE_AA_ROW.match(msg):
+            if t - self.aa_list_t > 5:   # typed again: a new list
+                self.aa_list, self.aa_list_classes = [], self.classes[:]
+            self.aa_list_t = t
+            self._aa_row = [int(m[1]), m[2].strip(), '', 0]
+            self.aa_list.append(self._aa_row)
+        elif msg.startswith('Description:') and self._aa_row:
+            self._aa_row[2] = msg[12:].strip()
+        elif msg.startswith('Cost per Level:') and self._aa_row:
+            self._aa_row[3] = int(re.sub(r'\D', '', msg) or 0)
+            self._aa_row[2] = self._aa_row[2].strip()
+            self._aa_row = None
+        elif self._aa_row and t - self.aa_list_t <= 5:
+            return False
+        else:
+            self._aa_row = None
+            return False
+        return True
+
+    def aa_in(self, spans):
+        """AA points gained within [(from, to)]."""
+        g, at = self.aa_gains, lambda e: e[0]
+        return sum(x[1] for a, b in spans for x in g[bisect_left(g, a, key=at):bisect_right(g, b, key=at)])
+
+    def no_percent(self, spans):
+        """True if most experience within [(from, to)] came without a %, as it does at the level cap."""
+        n = lambda ts: sum(bisect_right(ts, b) - bisect_left(ts, a) for a, b in spans)
+        return n(self.xp_bare) > n(self.xp_stated)
 
     def _dmg(self, t, src, tgt, ability, n, mod):
         src, tgt = self._norm(src) if src else '', self._norm(tgt)
@@ -797,6 +867,20 @@ if __name__ == '__main__':
         b.feed('[Mon Dec 28 01:00:00 2026] ' + ln)
     assert [e[1:] for e in b.bag] == [('Pearl', 'loot', 3), ('Hat +2', 'into', 1), ('Axe +3', 'merge', 1), ('Pearl', 'gone', 2)], b.bag
     assert [x[4] for x in b.sessions[0].loot] == [True, True, False, False]
+    b.feed('[Mon Dec 28 01:00:01 2026] You gain experience!')
+    for ln in ('Ability #9: Quick Hands', 'Description: Faster by 5%.', 'Cost per Level: 2', 'Ability #21: Long Spells',
+               'Description: Lasts 50% longer.', None, 'Cost per Level: 8', "Hero says, 'hi'", 'You have gained an ability point!  You now have 4 ability points.',
+               'You have improved Quick Damage 4 at a cost of 3 ability points.', 'You have gained the ability "Hop" at a cost of 0 ability points.',
+               'You have been refunded 3 AA points for the alternate ability Quick Damage.', "Your AA's have been reset and you have been refunded all points."):
+        b.feed('[Mon Dec 28 01:00:05 2026] ' + ln if ln else 'Songs do not.')
+    assert b.aa_list == [[9, 'Quick Hands', 'Faster by 5%.', 2], [21, 'Long Spells', 'Lasts 50% longer.\nSongs do not.', 8]], b.aa_list
+    assert [x[1:] for x in b.aa_gains] == [(1, 4)] and [x[1:] for x in b.aa_buys] == [
+        ('Quick Damage', 4, 3), ('Hop', 1, 0), ('Quick Damage', 0, -3), (None, 0, 0)], b.aa_buys
+    now = b.last_t
+    assert b.aa_in([(now, now)]) == 1 and b.aa_in([(0, now - 1)]) == 0 and b.no_percent([(0, now)]) and not b.no_percent([(now, now)])
+    assert b.aa_unspent is None   # reset
+    b.feed('[Mon Dec 28 01:02:05 2026] Ability #9: Quick Hands')
+    assert len(b.aa_list) == 1   # typed again
     b.bag.clear()
     for ln in ('You offered 1 Quill to Anson.', 'You have cancelled the trade.', 'You offered 1 Eye to Vira.',
                'You offered 1 Note to Marl to Marl Kastane.', 'You offered 2 Hat +2 to Marl Kastane.', 'You offered 1,000 Platinum to Marl Kastane.',

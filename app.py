@@ -12,6 +12,7 @@ import tkinter as tk
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
+import aas
 import alerts
 import applog
 import bankui
@@ -43,7 +44,7 @@ FONT = 'Segoe UI'
 TILES = {
     'duration': 'Combat time', 'damage': 'Damage', 'dps': 'Group DPS', 'my_dps': 'Your DPS',
     'healing': 'Healing', 'hps': 'Group HPS', 'taken': 'Taken', 'avoid': 'Avoidance', 'top_hit': 'Top hit',
-    'mobs': 'Mobs', 'xp': 'Experience', 'xp_hr': 'XP / hour', 'plat': 'Platinum',
+    'mobs': 'Mobs', 'xp': 'Experience', 'xp_hr': 'XP / hour', 'aa': 'AA points', 'plat': 'Platinum',
 }
 DEFAULT_TILES = ['duration', 'damage', 'dps', 'my_dps', 'healing', 'taken', 'avoid', 'top_hit', 'mobs', 'xp_hr']
 DEF_COLS = ('Swings', 'Hit %', 'Miss %', 'Dodge %', 'Parry %', 'Block %', 'Riposte %', 'Absorb %')
@@ -439,7 +440,7 @@ class App:
         self.errs.pack(side='right', padx=(0, 14))
         self.errs.bind('<Button-1>', lambda e: os.startfile(applog.LOG_DIR))
 
-        sections = ttk.Notebook(root, style='Section.TNotebook')   # top level: Combat | Quests | Database | Items | Factions
+        sections = ttk.Notebook(root, style='Section.TNotebook')   # top level: Combat | Quests | Database | Items | Factions | AAs
         sections.pack(fill='both', expand=True)
         # app controls sit on the right of the section tab row
         ctl = ttk.Frame(root)
@@ -498,6 +499,8 @@ class App:
         self.db_tab.open_item = self.quest_tab.catalog.open_item = self.open_item
         self.fac_tab = factions.FactionTab(sections, make_tree, self.lock, self.open_quest, self.quest_tab.copy_way)
         sections.add(self.fac_tab.frame, text='Factions')
+        self.aa_tab = aas.AATab(sections, make_tree, self.lock, self.quest_tab.copy_way)
+        sections.add(self.aa_tab.frame, text='AAs')
         self.fill_tabs = lambda: None   # gives the tab on screen its data; set by _tick
         sections.bind('<<NotebookTabChanged>>', lambda e: root.after_idle(lambda: self.fill_tabs()))   # not only at the next tick
         body = ttk.PanedWindow(combat, orient='horizontal')
@@ -1056,7 +1059,7 @@ class App:
             f = fights[0] if is_fight else merge(fights)
         s = p.sessions[si]
         self.scope = (fights, f, is_fight)
-        return self.dashboard(f, fights, is_fight, s, s.end - s.start)
+        return self.dashboard(f, fights, is_fight, s, [(s.start, s.end)])
 
     def zone_fights(self, zone, group):
         """[(session, visit, fights)] for a zone, or for a base zone and its instances."""
@@ -1084,7 +1087,7 @@ class App:
         s.zones = list(dict.fromkeys(p.visit_zone(a, b) for a, b, _ in visits))
         self.scope = (fights, f, False)
         self._visits = visits
-        return self.dashboard(f, fights, False, s, sum(b - a for a, b in spans))
+        return self.dashboard(f, fights, False, s, spans)
 
     def snapshot_all(self):
         """Every fight in the log as one view; the session-only tiles use totals over all sessions."""
@@ -1103,11 +1106,11 @@ class App:
         s.loot = [x for ss in p.sessions for x in ss.loot]
         s.zones = list(dict.fromkeys(z for ss in p.sessions for z in ss.zones))
         self.scope = (fights, self._all, False)
-        self._all_snap = self.dashboard(self._all, fights, False, s, sum(x.end - x.start for x in p.sessions if x.fights))
+        self._all_snap = self.dashboard(self._all, fights, False, s, [(x.start, x.end) for x in p.sessions if x.fights])
         return self._all_snap
 
-    def dashboard(self, f, fights, is_fight, s, played_s):
-        """Tiles, chart, breakdown... for fight f (one fight, or several merged) in session s."""
+    def dashboard(self, f, fights, is_fight, s, spans):
+        """Tiles, chart, breakdown... for fight f (one fight, or several merged) in session s, played within spans."""
         p, v = self.parser, self.view
         dur = f.duration
         rows = p.fight_table(f)
@@ -1116,7 +1119,11 @@ class App:
         mine, heal = p.healing(f)
         taken = sum(r[5] for r in rows)
         top = p.top_hit(f)
+        played_s = sum(b - a for a, b in spans)
         hours = played_s / 3600
+        points = p.aa_in(spans)
+        aa_hr = aas.rate(points, played_s)
+        capped = p.no_percent(spans)   # the log gives no XP % at the level cap: AAs per hour instead
         played = fmt_dur(played_s)
         if is_fight:
             state = ('in combat' if not f.over(self.now()) else f'ended {fmt_dur(self.now() - f.end)} ago'
@@ -1209,8 +1216,9 @@ class App:
             'mobs': (str(f.mobs if is_fight else len(f.kills)), 'this fight' if is_fight else 'killed'),
             'xp': (f'{f.xp:.2f}%', 'this fight' if is_fight else 'all sessions' if v[0] in ('all', 'zones')
                    else 'in this zone' if v[0] in ('v', 'z') else 'this session'),
-            'xp_hr': (f'{s.xp / hours:.1f}%' if hours >= 0.1 else '—', 'played-time rate' if v[0] in ('all', 'zones')
+            'xp_hr': ('—' if aa_hr is None else f'{aa_hr:.1f} AA' if capped else f'{s.xp / hours:.1f}%', 'played-time rate' if v[0] in ('all', 'zones')
                       else 'time-in-zone rate' if v[0] in ('v', 'z') else 'session rate'),
+            'aa': (f'{points:,}', '—' if aa_hr is None else f'{aa_hr:.1f} per hour'),
             'plat': (f'{s.copper / 1000:,.1f}', 'looted, all sessions' if v[0] in ('all', 'zones') else 'looted this session'),
             'avoid': self.avoid_tile(p.avoidance(f, p.me)),
         }
@@ -1448,6 +1456,9 @@ class App:
             'xp': (f.xp, s.xp, s.xp / hours if hours >= 0.1 else None),
             'defense': p.avoidance(f, p.me),
         }
+        if p.no_percent([(s.start, s.end)]):
+            points = p.aa_in([(s.start, s.end)])
+            info['aa'] = points, aas.rate(points, s.end - s.start), p.aa_unspent
         head = (f'{f.target or p.fight_title(f)}  {fmt_dur(dur)}' + ('  (ended)' if f.over(self.now()) else '')
                 + f'  ·  {plural(f.mobs, "mob")}  ·  {s.kills} kills')
         return {'head': head, 'dur': dur, 'rows': p.fight_table(f), 'info': info}
@@ -1611,6 +1622,7 @@ class App:
 
             def fill_tabs():
                 self.update_factions(fac, now)
+                self.aa_tab.update(p, now)
                 if self.recorder and p.live:   # as it is now: the log may have finished loading since the tick
                     self.db_tab.me = p.me
                     self.db_tab.update(self.db, self.recorder.changes)

@@ -458,6 +458,11 @@ class Overlay:
         return y + 4
 
     def _card_xp(self, info, y, w):
+        if info.get('aa'):   # at the level cap: no XP % in the log
+            points, rate, unspent = info['aa']
+            cells = [('SESSION', f'{points:,}', '', None, XP_COLOR), ('PER HOUR', '—' if rate is None else f'{rate:.1f}', '', None, XP_COLOR),
+                     ('UNSPENT', '—' if unspent is None else f'{unspent:,}', '', None, XP_COLOR)]
+            return self._cells('xp', cells, self._label(y, 'AA POINTS'), w)
         fight, session, rate = info['xp']
         cells = [('FIGHT', f'+{fight:.2f}%', '', None, XP_COLOR), ('SESSION', f'{session:.1f}%', '', None, XP_COLOR),
                  ('PER HOUR', f'{rate:.1f}%' if rate is not None else '—', '', None, XP_COLOR)]
@@ -480,6 +485,10 @@ class Overlay:
                                              for k, lab in DEF_CELLS) + f'  ({dfn["swings"]:,} swings)')]
         if k == 'procs':
             return [('Procs', '  ·  '.join(f'{a} {p:.1f}%' for a, p in info['procs'][:self.max_procs]))]
+        if info.get('aa'):
+            points, rate, unspent = info['aa']
+            return [('AA', f'{points:,} session' + ('' if rate is None else f'  ·  {rate:.1f}/hr')
+                     + ('' if unspent is None else f'  ·  {unspent:,} unspent'))]
         fight, session, rate = info['xp']
         return [('XP', f'+{fight:.2f}% fight  ·  {session:.1f}% session'
                  + (f'  ·  {rate:.1f}%/hr' if rate is not None else ''))]
