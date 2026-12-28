@@ -4,11 +4,11 @@ import re
 import tkinter as tk
 import webbrowser
 from datetime import datetime
-from tkinter import ttk
+from tkinter import font as tkfont, ttk
 from urllib.parse import quote
 
 from dbtab import fill
-from epic import item_key, zone_key
+from epic import PLACES, item_key, where_text, zone_key
 from quest_catalog import CATALOG
 
 WIKI = 'https://eqlwiki.com/'
@@ -53,6 +53,11 @@ def url(title):
     return WIKI + quote(title.replace(' ', '_'))
 
 
+def say(phrase):
+    """The command to paste in chat for what you tell an NPC."""
+    return f'/say {phrase}'
+
+
 def can_do(q, classes):
     """No classes given, or none stated on the wiki, counts as yes."""
     return not classes or not q['classes'] or any(c in q['classes'] for c in classes)
@@ -75,6 +80,12 @@ def search(text='', classes=(), zone=None, levels=(0, 999), counts=None, here=No
     return [q for q in CATALOG if all(w in q['text'] for w in words) and can_do(q, classes)
             and (not zone or q['zone'] == zone) and (here is None or here & q['at']) and levels[0] <= q['level'] <= levels[1]
             and (counts is None or held_items(q, counts))]
+
+
+def held_in(where, place):
+    """{item key: how many} in one of epic.PLACES, from {item key: {(place, spot): how many}}."""
+    out = {k: sum(n for (p, _), n in at.items() if p == place) for k, at in where.items()}
+    return {k: n for k, n in out.items() if n}
 
 
 def held_rows(counts):
@@ -114,6 +125,64 @@ def use(n):
     return 'Mentioned' if not n else 'Hand in' + (f' ×{n}' if n > 1 else '')
 
 
+class SayList:
+    """What you say to each NPC, in order: a line per NPC with a copy button per phrase, wrapped to fit."""
+    LINES = 5   # taller than this it scrolls
+
+    def __init__(self, parent, on_copy):
+        self.on_copy, self.buttons = on_copy, []
+        self.frame = ttk.Frame(parent)
+        self.t = t = tk.Text(self.frame, wrap='word', bg='#23262e', fg='#d7dae0', relief='flat', borderwidth=0, height=1,
+                             highlightthickness=0, font=('Segoe UI', 10), padx=10, pady=6, cursor='arrow')
+        self.sb = ttk.Scrollbar(self.frame, orient='vertical', command=t.yview)
+        t.configure(yscrollcommand=self.sb.set, state='disabled')
+        t.pack(side='left', fill='both', expand=True)
+        t.tag_configure('who', foreground='#8a909c')
+        t.tag_configure('row', lmargin1=0, lmargin2=16, spacing1=3, spacing3=3)
+        t.bind('<MouseWheel>', self._wheel)
+        t.bind('<Configure>', lambda e: t.after_idle(self.fit))
+
+    def _wheel(self, e):
+        self.t.yview_scroll(-e.delta // 120 * 2, 'units')
+        return 'break'
+
+    def fill(self, says):
+        t = self.t
+        t.configure(state='normal')
+        t.delete('1.0', 'end')
+        for b in self.buttons:
+            b.destroy()
+        self.buttons = []
+        for i, (who, phrases) in enumerate(says):
+            t.insert('end', ('\n' if i else '') + (who or 'Not stated on the wiki') + '  ', ('row', 'who'))
+            for p in phrases:
+                b = ttk.Button(t, text=p if len(p) <= 60 else p[:57] + '...', style='Cell.TButton', takefocus=False)
+                b.configure(command=lambda p=p, b=b: self.on_copy(say(p), b))
+                b.bind('<MouseWheel>', self._wheel)
+                t.window_create('end', window=b, align='center', padx=3, pady=2)
+                t.tag_add('row', 'end-2c')
+                self.buttons.append(b)
+        t.configure(state='disabled')
+        t.yview_moveto(0)
+        self.fit()
+
+    def fit(self):
+        """As tall as its text, up to LINES rows of buttons."""
+        t = self.t
+        t.update_idletasks()
+        px = (t.count('1.0', 'end', 'update', 'ypixels') or (0,))
+        px = px[0] if isinstance(px, tuple) else px
+        line = tkfont.Font(font=t['font']).metrics('linespace')
+        want = max(1, -(-px // line))
+        full = self.LINES * 30 // line
+        if int(t['height']) != min(want, full):
+            t.configure(height=min(want, full))
+        if want > full:
+            self.sb.pack(side='right', fill='y', before=t)
+        else:
+            self.sb.pack_forget()
+
+
 class CatalogPages:
     """Adds both pages to the Quests tab's notebook. The Quests tab puts its walkthrough pages in self.pages, beside
     Details; status(quest title) -> None without a walkthrough, else {'done', 'total', 'achieved', 'tracked'}; on_show()
@@ -122,6 +191,9 @@ class CatalogPages:
     def __init__(self, nb, make_tree, status, on_show):
         self.nb, self.status, self.on_show, self.shown = nb, status, on_show, None
         self.classes, self.counts, self.icon = [], {}, lambda item: ''   # icon is set by the app
+        self.where, self.places = {}, None   # item key -> {(place, spot): how many}; what the place buttons were drawn for
+        self.open_item = lambda name: None   # shows it in the Items tab; set by the app
+        self.copy = lambda cmd, button: None   # puts a command on the clipboard; set by the Quests tab
         self.loot, self.item = [], None   # recent_loot(); key of the item whose quests are shown
         self.here = None   # the zone you are in, as the log names it
         self.order, self.reverse, self._later = 'name', False, None
@@ -171,14 +243,18 @@ class CatalogPages:
         self.wiki.pack(side='left')
         self.pages = ttk.Notebook(right)
         self.pages.pack(fill='both', expand=True)
-        details = ttk.Frame(self.pages, padding=(0, 8, 0, 0))
+        details = ttk.Frame(self.pages, padding=(12, 10, 12, 8))
         self.pages.add(details, text='Details')
         self.facts = ttk.Frame(details)
-        self.facts.pack(fill='x', pady=(0, 6))
+        self.facts.pack(fill='x', pady=(4, 10))
+        self.say_head = ttk.Label(details, text='WHAT TO SAY  ·  click to copy, then paste in game chat', style='Section.TLabel')
+        self.says = SayList(details, lambda cmd, b: self.copy(cmd, b))
         self.reqs = ttk.Frame(details)   # filled by the Quests tab: achievements and faction needs, checked against yours
-        self.reqs.pack(fill='x', pady=(0, 6))
-        fr, self.items = make_tree(details, ('Use', 'Held'), (120, 55), ("Items on the quest's page", 260))
+        self.reqs.pack(fill='x', pady=(0, 8))
+        fr, self.items = make_tree(details, ('Use', 'Held', 'Where it is'), (120, 55, 160), ("Items on the quest's page", 260))
+        self.items.configure(style='Roomy.Treeview')
         self.items.tag_configure('held', foreground=GOOD)
+        self.items.bind('<Double-1>', self._item_opened)
         fr.pack(fill='both', expand=True)
 
     def _held(self, make_tree):
@@ -193,18 +269,29 @@ class CatalogPages:
         fr, self.recent = make_tree(left, ('Held', 'Quests', 'Looted'), (50, 60, 65), ('Just looted', 230))
         self.recent.configure(height=8)
         left.add(fr, weight=0)
-        fr, self.bag = make_tree(left, ('Held', 'Quests'), (50, 60), ('All items', 260))
-        left.add(fr, weight=1)
+        low = ttk.Frame(left)
+        self.place = tk.StringVar(value='All')
+        self.place_bar = ttk.Frame(low)   # a button per place that holds something
+        self.place_bar.pack(anchor='w', pady=(8, 4))
+        fr, self.bag = make_tree(low, ('Held', 'Quests', 'Where it is'), (45, 55, 140), ('All items', 220))
+        fr.pack(fill='both', expand=True)
+        left.add(low, weight=1)
         fr, self.uses = make_tree(pair, ('Use', 'Level', 'Zone', 'Classes'), (120, 50, 150, 180), ('Quests that name it', 250))
         self.uses.tag_configure('mine', foreground=ACCENT)
         pair.add(fr, weight=2)
         self.recent.bind('<<TreeviewSelect>>', lambda e: self.pick_item(self.recent, self.bag))
         self.bag.bind('<<TreeviewSelect>>', lambda e: self.pick_item(self.bag, self.recent))
+        self.recent.bind('<Double-1>', self._item_opened)
+        self.bag.bind('<Double-1>', self._item_opened)
         self.uses.bind('<Double-1>', lambda e: self.uses.identify_row(e.y) and self.open(self.uses.identify_row(e.y)))
 
+    def _item_opened(self, e):
+        if iid := e.widget.identify_row(e.y):
+            self.open_item(e.widget.item(iid, 'text').strip())
+
     # ---- data in ----
-    def update(self, classes, counts):
-        self.classes, self.counts = list(classes), counts
+    def update(self, classes, counts, where=None):
+        self.classes, self.counts, self.where = list(classes), counts, where or {}
         self.refresh()
 
     def set_zone(self, zone):
@@ -225,10 +312,10 @@ class CatalogPages:
         rows = held_rows(self.counts)
         self.note.config(text=(
             f'{len(rows)} items you hold are named on a quest\'s page on the wiki. Orange = your classes can do it. '
-            'Double-click a quest to open it. "Mentioned" can also mean a key, a reward of an earlier step or advice: '
+            'Double-click a quest or an item to open it. "Mentioned" can also mean a key, a reward of an earlier step or advice: '
             'check the wiki page before you hand it in or sell it.') if self.counts else
             'Type /outputfile inventory in game to see which of your items quests use.')
-        fill(self.bag, [(item_key(n), '', n, (held, len(uses)), 'item') for n, held, uses in rows], self.icon)
+        self.fill_bag()
         self.fill_recent()
         if not self.counts.get(self.item):   # nothing picked yet, or it left your bags
             self.item = next(iter([*self.recent.get_children(), *self.bag.get_children()]), None)
@@ -301,20 +388,50 @@ class CatalogPages:
         self.title.config(text=q['name'] if q else 'No quest matches')
         self.wiki.config(state='normal' if q else 'disabled')
         if not q:
+            self.says.frame.pack_forget()
+            self.say_head.pack_forget()
             return fill(self.items, [])
-        rows = [('Quest giver', ' · '.join(x for x in (q['giver'], q['zone']) if x)), ('Level', str(q['level'] or '')),
+        rows = [('Quest giver', ' · '.join(x for x in (q['giver'], q['zone']) if x)), ('Level', '  ·  '.join(x for x in (str(q['level'] or ''), q['era']) if x)),
                 ('Classes', q['who'] or ', '.join(q['classes'])), ('Faction', q['faction']), ('Other zones', q['zones']),
-                ('Reward', '\n'.join(q['reward'])), ('Era', q['era']),
-                ('Walkthrough', '' if self.status(q['name']) else 'No checklist on the wiki: open its page to read how it goes.')]
+                ('Reward', '\n'.join(q['reward'])),
+                ('Steps', '' if self.status(q['name']) else 'No checklist on the wiki: open its page to read how it goes.')]
         for i, (k, v) in enumerate((k, v) for k, v in rows if v):
-            ttk.Label(self.facts, text=k, style='Status.TLabel').grid(row=i, column=0, sticky='nw', padx=(0, 12))
-            ttk.Label(self.facts, text=v, wraplength=430, justify='left').grid(row=i, column=1, sticky='w')
+            ttk.Label(self.facts, text=k, style='Status.TLabel').grid(row=i, column=0, sticky='nw', padx=(0, 20), pady=4)
+            ttk.Label(self.facts, text=v, wraplength=480, justify='left', font=('Segoe UI', 11 if k == 'Quest giver' else 10),
+                      foreground=ACCENT if k == 'Reward' else '#d7dae0').grid(row=i, column=1, sticky='w', pady=4)
+        self.say_head.pack_forget()
+        self.says.frame.pack_forget()
+        if q['say']:
+            self.say_head.pack(anchor='w', pady=(0, 4), after=self.reqs)
+            self.says.frame.pack(fill='x', pady=(0, 12), after=self.say_head)
+            self.says.fill(q['say'])
         items = sorted(q['items'].items(), key=lambda x: (not self.counts.get(item_key(x[0])), not x[1], x[0].lower()))
-        fill(self.items, [(n, '', n, (use(k), self.counts.get(item_key(n), '')), 'item') for n, k in items], self.icon)
+        fill(self.items, [(n, '', n, (use(k), self.counts.get(item_key(n), ''),
+                                       where_text(self.where.get(item_key(n)))), 'item') for n, k in items], self.icon)
         for n in held_items(q, self.counts):
             self.items.item(n, tags=('item', 'held'))
 
     # ---- items you hold ----
+    def fill_bag(self):
+        """The items in the place picked, with a button per place that holds any a quest names."""
+        found = {p: held_rows(held_in(self.where, p)) for p in PLACES}
+        rows = held_rows(self.counts)
+        places = [('All', len(rows))] + [(p, len(r)) for p, r in found.items() if r]
+        if self.place.get() not in dict(places):   # its last item is gone
+            self.place.set('All')
+        if places != self.places:
+            self.places = places
+            for w in self.place_bar.winfo_children():
+                w.destroy()
+            for p, n in places:
+                ttk.Radiobutton(self.place_bar, text=f'{p}  {n}', value=p, variable=self.place, command=self.fill_bag,
+                                takefocus=False, style='Version.Toolbutton').pack(side='left', padx=(0, 4))
+        pick = self.place.get()
+        only = None if pick == 'All' else pick
+        self.bag.heading('#0', text='All items' if not only else pick)
+        fill(self.bag, [(item_key(n), '', n, (held, len(uses), where_text(self.where.get(item_key(n)), only)), 'item')
+                        for n, held, uses in (found[only] if only else rows)], self.icon)
+
     def fill_recent(self):
         """The loot you still hold; what you are reading on the right stays when something new drops."""
         fill(self.recent, [(k, '', item_name(k), (self.counts[k], len(USES[k]), when(t)), 'item')
@@ -344,6 +461,8 @@ if __name__ == '__main__':
     assert sky in search(counts={'wind rune meda': 1}) and sky not in search(counts={'torch': 1})
     rows = held_rows({'bone chips': 9, 'undead dragon sinew': 1, 'no such item': 1})
     assert [r[:2] for r in rows] == [('Undead Dragon Sinew', 1), ('Bone Chips', 9)] and len(rows[1][2]) > 5
+    at = {'bone chips': {('Bags', 'Bag 1'): 2, ('Bank', 'Bank 1'): 4, ('Bank', 'Bank 3'): 5}, 'pearl': {('Worn', 'Worn'): 1}}
+    assert held_in(at, 'Bank') == {'bone chips': 9} and held_in(at, 'Worn') == {'pearl': 1} and not held_in(at, 'Key ring')
     assert [class_rank(sky, c) for c in (['Bard'], ['Bard', 'Monk'], ['Monk'], [])] == [0, 0, 2, 2] and class_rank(q, ['Bard']) == 2
     assert class_rank(BY_TITLE['The Torrid Corruptor'], ['Paladin']) == 1   # Paladin, Shadowknight
     assert not any(class_rank(x, ['Warrior']) < 2 for x in CATALOG if x['who'].lower().startswith('all except'))

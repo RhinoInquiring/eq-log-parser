@@ -1,7 +1,8 @@
 """Rebuild quest_catalog.py: facts about every quest on eqlwiki.com (zone, giver, level, classes, reward, items)
-and the steps of those with a checklist. Dialogue and written walkthroughs are left on the wiki.
+the steps of those with a checklist, and what you say to start or move them on. What NPCs say and written walkthroughs are left on the wiki.
 
-Usage: py tools/build_catalog.py [saved.json]
+Usage: py tools/build_catalog.py [--say] [saved.json]
+--say: keep quest_catalog.py as it is and only renew what you say (the wiki dropped the step lists of the epics in Dec 2026).
 With a file name, the pages are read from it, or saved to it if it does not exist yet.
 """
 import json
@@ -33,6 +34,10 @@ LINK = re.compile(r'(?:\[\[:?|\{\{:)([^|\]}#\n]+)(?:\|([^\]}\n]*))?')
 SKY = 'Plane of Sky'   # its page holds every class's tests in tables; the class pages only quote it
 NO_HEADER = {'10th Coldain Ring Quest'}   # a quest although its page has neither header table nor walkthrough heading
 TALK = re.compile(r'''^[^.]{0,60}\bsays?,? ?['"]|^You say''')
+# "You say, 'What job?'", and a note after the closing quote: "' (needs amiable)", "' or 'Do you ...", "' to get the next ..."
+SAID = re.compile(r'''^\W*You say,? ?['"\u2018\u201c](.+)$''', re.I)
+SAID_END = re.compile(r'''['"\u2019\u201d]\.? ?(?=\(|or\b|and you say\b|to get\b|the clockwork\b)|['\u2019\u201d]\. (?=[A-Z])''', re.I)
+REPLY = re.compile(r'''^(?!You\b)([A-Z][\w`' .-]{1,40}?)(?: says?| tells you| whispers| shouts),? ?['"\u2018\u201c]''')
 ITEMS = {n for ln in icon_data.DATA.strip().splitlines() for n in ln.split('\t')[1].split('|')}
 
 
@@ -131,6 +136,36 @@ def items(page, reward):
     return {k: n for k, n in out.items() if n or k.lower() not in rewards}
 
 
+def says(page):
+    """[[who, [what you say, ...]], ...] in the order of the page; who = the NPC that answers, else the one last hailed."""
+    out, seen, wait, hailed = [], set(), [], ''
+
+    def put(who):
+        for said, near in wait:
+            w = near if not who or said.lower().startswith('hail') and near else who
+            if (w, said.lower()) not in seen:
+                seen.add((w, said.lower()))
+                if not out or out[-1][0] != w:
+                    out.append([w, []])
+                out[-1][1].append(said)
+        wait.clear()
+    for ln in page.splitlines():
+        s = text(ln).strip(' :;*#')
+        if m := SAID.match(s):
+            said = SAID_END.split(m[1])[0].strip(' \'"\u2018\u2019\u201c\u201d')
+            if h := re.match(r'hail,? +(.+)', said, re.I):
+                put('')
+                hailed = re.sub(r'^an? ', lambda a: a[0].lower(), h[1].strip(' .!?'))
+            if said:
+                wait.append((said, hailed))
+        elif wait and (m := REPLY.match(s)):
+            # "Vilissia says" for "Hail, Vilissia Moonglow": one name for one NPC
+            who = re.split(r"'\. | (?=[a-z]+ (?:.* )?and$)", m[1])[0]   # 'Kalan nods and says'
+            put(hailed if hailed.lower().startswith(who.lower()) else who)
+    put('')
+    return out
+
+
 def entry(title, page):
     """One quest, or None if the page is not about a quest you can do."""
     if re.search(r'\{\{\s*(Itempage|Namedmobpage|Delete|DNE)\b', page, re.I):
@@ -153,7 +188,7 @@ def entry(title, page):
             'level': int(lvl[0]) if lvl else 0, 'who': f('classes'), 'classes': classes(f('classes'), page),
             'zones': f('related zones'), 'faction': f('required faction') or f('minimum faction'),
             'era': era[1] if era else '', 'reward': [t if len(t) <= 160 else t[:157] + '...' for t in got[:8]],
-            'items': items(page, reward), 'parts': steps}
+            'items': items(page, reward), 'say': says(page), 'parts': steps}
 
 
 def sky_tests(page):
@@ -162,7 +197,7 @@ def sky_tests(page):
     for cls, table in re.findall(r'^=== *\[\[([^\]]+)\]\] Tests *===(.*?)(?=^==|\Z)', page, re.M | re.S):
         giver = re.search(r"Quest Giver:'''\s*(.*)", table)
         e = {'name': f'{cls} Plane of Sky Tests', 'zone': SKY, 'giver': text(giver[1]) if giver else '', 'level': 0,
-             'who': cls, 'classes': [cls], 'zones': '', 'faction': '', 'era': 'Classic', 'reward': [], 'items': {}, 'parts': []}
+             'who': cls, 'classes': [cls], 'zones': '', 'faction': '', 'era': 'Classic', 'reward': [], 'items': {}, 'say': [], 'parts': []}
         for row in table.split('\n|-')[1:]:
             cells = re.split(r'\n\| ?', row)[1:]
             if len(cells) < 5:
@@ -171,6 +206,7 @@ def sky_tests(page):
                     for li in re.findall(r'<li>(.*?)</li>', cells[3] + cells[4], re.S)]
             e['reward'].append(text(cells[0]))
             e['parts'].append({'title': f'{text(cells[1])}  (say "{text(cells[2])}")', 'steps': [[n, 0] for n in need]})
+            e['say'].append([text(cells[1]), [text(cells[2])]])
             for n in need:
                 n = re.sub(r' \([^)]*\)$', '', n)
                 e['items'][n] = e['items'].get(n, 0) + 1
@@ -186,12 +222,20 @@ def check():
     page = ("Give him 4 x [[Honey Mead]]. He will give you a [[Torch]].\n: Bob says, 'Give me [[Pearl]]'\n"
             "Hand him the following:\n* [[Bat Wing]] (x2)\n* [[Bone Chips]]\nYou receive a [[Diamond]].\n")
     assert items(page, '') == {'Honey Mead': 4, 'Torch': 0, 'Pearl': 0, 'Bat Wing': 2, 'Bone Chips': 1, 'Diamond': 0}, items(page, '')
+    assert says("""'''You say, 'Hail, Vilis Moon''''
+: Vilis says, 'What do [you want]?'
+You say, 'I want a [[Pearl]].' (needs amiable)
+: Vilis says, 'No.'
+You say, 'What of Bob?'
+Bob says, 'Hm.'
+You say, 'What of Bob?'""") == [['Vilis Moon', ['Hail, Vilis Moon', 'I want a Pearl.']], ['Bob', ['What of Bob?']], ['Vilis Moon', ['What of Bob?']]]
     assert 'Diamond' not in items(page + '[[Diamond]]\n', '[[Diamond]]\n')
 
 
 if __name__ == '__main__':
     check()
-    saved = sys.argv[1] if len(sys.argv) > 1 else None
+    args = [a for a in sys.argv[1:] if a != '--say']
+    saved = args[0] if args else None
     if saved and os.path.exists(saved):
         with open(saved, encoding='utf-8') as fh:
             pages = json.load(fh)
@@ -204,10 +248,15 @@ if __name__ == '__main__':
     assert len(sky) >= 14 and all(q['parts'] for q in sky), 'the Plane of Sky tables changed'
     names = {q['name'] for q in sky}
     quests = sorted([q for t in pages if t not in names and (q := entry(t, pages[t]))] + sky, key=lambda q: q['name'].lower())
+    if '--say' in sys.argv:
+        from quest_catalog import CATALOG
+        new = {q['name']: q['say'] for q in quests}
+        quests = [{**q, 'say': new.get(q['name'], q.get('say', []))} for q in CATALOG]
     assert len(quests) > 700, 'far fewer quests than expected; quest_catalog.py left as it was'
     with open(OUT, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write('"""Quest facts from eqlwiki.com. Generated by tools/build_catalog.py; do not edit.\n\n'
-                 "items: how many you hand in, 0 = only mentioned on the quest's page. classes: [] = all, or not stated.\"\"\"\n")
+                 "items: how many you hand in, 0 = only mentioned on the quest's page. classes: [] = all, or not stated.\n"
+                 "say: [who, [what you say]], in order.\"\"\"\n")
         fh.write('CATALOG = [\n' + ''.join(f'    {q!r},\n' for q in quests) + ']\n')
     print(f'{len(quests)} quests, {sum(bool(q["parts"]) for q in quests)} with steps; skipped '
           f'{len(pages) - len(quests)} pages. Wrote {OUT}')

@@ -7,8 +7,9 @@ deleted stay. What is a named, an encounter or a crawl is worked out when readin
 import os
 import re
 import sqlite3
+from statistics import median
 
-from eqlog import RE_LOOT, RE_SLAIN_BY, RE_YOU_SLEW, RE_ZONE
+from eqlog import FIGHT_TIMEOUT, MELEE, RE_FACTION, RE_LOOT, RE_SLAIN_BY, RE_YOU_SLEW, RE_ZONE
 
 DB = os.path.join(os.path.expanduser('~'), '.eq-log-parser.db')
 TIERS = ('Normal', 'Awakened', 'Adaptive', 'Fused', 'Refined')
@@ -16,12 +17,24 @@ MODES = {'open': 'Open world', 'instance': 'Instance', 'crawl': 'Dungeon crawl',
 CHAIN = 90          # s between two named kills of one encounter (Skyfire's dragons die 60-80 s apart)
 NAMED_MAX = 3       # a proper name that dies more often than this in one visit is trash (Di`Zok royal guard)
 REJOIN = 3 * 3600   # s within which zoning back into the same raid / difficulty is the same run (you died)
+ALONE = 8           # s without a sign of a second mob of the same name, before and after a kill, for its stats to count
 ALWAYS_MIN = 3      # visits before "always" is claimed
 
 RE_VERSION = re.compile(r'^(.+?)(?: - (Solo|Group))?(?: \d+ \((' + '|'.join(TIERS) + r')\))?$')
 RE_CON = re.compile(r'^(.+?)( - a rare creature -)? (?:scowls|glares|glowers|looks|regards|judges|kindly) .*\(Lvl: (\d+)\)$')
 RE_INSTANCE = re.compile(r'^(?:Player \S+ creating instance (.+?) \d+|(\S+) has been added to (.+?))\.$')
 RE_PLAYER = re.compile(r'^(?:\[(?:\d+ [A-Z/]+|ANONYMOUS)\] (\w+) |(\w+) tells (?:the |\w+:\d)|(\w+) has joined the (?:group|raid))')
+RE_TRADE = re.compile(r'^You complete the trade with (.+)\.$')
+RE_SPEECH = re.compile(r"^(.+?) (?:says|shouts|whispers|tells you)(?:,? in [\w ]+)?,? '(.+)'[^']*$")
+RE_SAY = re.compile(r"^You say(?:,? in [\w ]+)?, '(.+)'$")
+RE_OFFER = re.compile(r'^You offered (\d+) (.+) to (.+)\.$')
+# pets and shopkeepers' sales talk
+RE_CHATTER = re.compile(r"\b[Mm]aster[.!,]|oh great one|my shop,|^(?:Hi there|Hello there|Greetings), \w+\. (?:Just browsing|How about a nice|You look like you could use)|"
+                        r"I'll give you .* (?:for|per) |That'll be |not interested in (?:trading|buying)|have your own merchants\?|own lands\. Now get lost|much less sell to")
+RE_ACTING = re.compile(r'(?: [a-z]+ly)? [a-z]+s(?: \w+)* and$')   # 'Abe suddenly gasps and says'
+ANSWER = 3          # s within which an NPC answers what you said or gave it
+AGGRO = 10          # s from its threat to the first blow
+HOWS = ('said', 'gave', 'attack', 'fight', 'death', '')   # what set a line off; '' = not known
 RE_PLUS = re.compile(r' \+(\d+)$')
 
 SCHEMA = """
@@ -31,12 +44,20 @@ CREATE TABLE IF NOT EXISTS visits (id INTEGER PRIMARY KEY, char TEXT, start REAL
 CREATE TABLE IF NOT EXISTS kills (visit INTEGER, t REAL, mob TEXT);
 CREATE TABLE IF NOT EXISTS loot (visit INTEGER, t REAL, item TEXT, src TEXT, qty INTEGER);
 CREATE TABLE IF NOT EXISTS cons (visit INTEGER, t REAL, mob TEXT, level INTEGER, rare INTEGER);
+CREATE TABLE IF NOT EXISTS stats (visit INTEGER, t REAL, mob TEXT, hp INTEGER, secs INTEGER, hits INTEGER, melee INTEGER,
+    top INTEGER, dmg INTEGER);
+CREATE TABLE IF NOT EXISTS factions (visit INTEGER, t REAL, faction TEXT, src TEXT, trade INTEGER, up INTEGER, n INTEGER);
+CREATE TABLE IF NOT EXISTS speech (visit INTEGER, t REAL, npc TEXT, how TEXT, cue TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS players (name TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS resume (char TEXT PRIMARY KEY, token TEXT);
 CREATE TABLE IF NOT EXISTS labels (mob TEXT PRIMARY KEY, named INTEGER);
 CREATE TABLE IF NOT EXISTS encounters (key TEXT PRIMARY KEY, name TEXT, bosses TEXT);
 CREATE INDEX IF NOT EXISTS kills_v ON kills (visit);
 CREATE INDEX IF NOT EXISTS loot_v ON loot (visit);
 CREATE INDEX IF NOT EXISTS cons_v ON cons (visit);
+CREATE INDEX IF NOT EXISTS stats_v ON stats (visit);
+CREATE INDEX IF NOT EXISTS factions_v ON factions (visit);
+CREATE INDEX IF NOT EXISTS speech_v ON speech (visit);
 """
 
 
@@ -65,7 +86,14 @@ class Recorder:
         self.runs = {}         # raid / difficulty zone name -> visit id, until a new instance of it is made
         self.pending = set()   # base zones an instance was just made for
         self.players = {r[0] for r in db.execute('SELECT name FROM players')}
+        self.seen = {}         # lower-case mob -> [first, last line, damage taken, melee hits, their sum, biggest, all damage done]
+        self.died = {}         # lower-case mob -> [last death, rowid of its stats]
         self.changes = 0       # goes up with every change, so the UI knows when to redraw
+        self.loot_changes = 0  # the same for loot alone
+        self.fac_changes = 0   # and for factions
+        self.talk_changes = 0  # and for what NPCs say
+        self._quiet()
+        self.standing = []     # [(t, faction, up?, points or None at the end of the scale)] whose kill or trade comes next
 
     def feed(self, line):
         """Call right after Parser.feed(line)."""
@@ -89,8 +117,30 @@ class Recorder:
         # ponytail: lines before the first zone line are skipped (which zone is unknown)
         elif self.visit is None:
             return
+        if self.waiting and t - self.waiting[0][0] > AGGRO:
+            self._settle(t)
+        if " '" in msg and (m := RE_SAY.match(msg)):
+            self.said = t, m[1]
+        elif " '" in msg and (m := RE_SPEECH.match(msg)):
+            self._speech(t, m[1], m[2].strip())
+        elif msg.startswith('You offered ') and (m := RE_OFFER.match(msg)):
+            who, item = clean(m[3]).lower(), m[2] if m[1] == '1' else f'{m[1]} {m[2]}'
+            old = self.gave[2] if self.gave[1] == who and t - self.gave[0] <= 1 else []
+            self.gave = t, who, old + [item] * (item not in old)
+        elif msg.startswith('Your faction standing') and (m := RE_FACTION.match(msg)):
+            up = m[3] == 'better' if m[3] else int(m[2]) > 0
+            self.standing.append((t, m[1], up, abs(int(m[2])) if m[2] else None))
+        elif self.standing and (m := RE_TRADE.match(msg)):   # several hand-ins can be waiting for the one trade
+            self._standing(clean(m[1]), 1)
+        elif self.parser.hit:
+            self._hit(t, *self.parser.hit)
         elif ' slain ' in msg:
             m = RE_YOU_SLEW.match(msg)
+            if dead := m or RE_SLAIN_BY.match(msg):
+                self.fell = t, clean(dead[1]).lower()
+            if self.standing and (who := m or RE_SLAIN_BY.match(msg)):
+                self.standing = [s for s in self.standing if t - s[0] <= 1]
+                self._standing(clean(who[1]), 0)
             if not m:
                 m = RE_SLAIN_BY.match(msg)
                 if not m or not (m[2] in self.players or self.parser.is_friendly(m[2])):
@@ -111,6 +161,9 @@ class Recorder:
         if zone == self.zone and base not in self.pending and special:
             return
         self._close(t)
+        self._settle(t, True)
+        self._quiet()
+        self.seen, self.died, self.standing = {}, {}, []
         self.zone = zone
         old = self.runs.get(zone)
         if old and t - old[1] < REJOIN:   # back in after a death
@@ -126,7 +179,7 @@ class Recorder:
                    'size=excluded.size, tier=excluded.tier, instance=excluded.instance, crawl=0, party=0',
                    (self.char, t, t, zone, base, size, tier, inst))
         self.visit = db.execute('SELECT id FROM visits WHERE char=? AND start=?', (self.char, t)).fetchone()[0]
-        for table in ('kills', 'loot', 'cons'):
+        for table in ('kills', 'loot', 'cons', 'stats', 'factions', 'speech'):
             db.execute(f'DELETE FROM {table} WHERE visit=?', (self.visit,))
         if special:
             self.runs[zone] = [self.visit, t]
@@ -139,6 +192,44 @@ class Recorder:
             if self.zone in self.runs:
                 self.runs[self.zone][1] = t
 
+    def _hit(self, t, src, tgt, ability, n):
+        """Damage or a heal (n < 0). The log never says a mob's HP, but the damage it took until it died, less what it
+        was healed for, is it: the last hit is cut to the HP that was left."""
+        for name, took in (tgt, True), (src, False):
+            k = name.lstrip('*#').lower()
+            if not k or not took and n < 0:
+                continue
+            self.fought[k] = t
+            if self.waiting:
+                self._settle(t)
+            dead = self.died.get(k)
+            if dead and dead[1] and dead[0] < t <= dead[0] + ALONE:   # another one was alive: damage was shared
+                self.db.execute('DELETE FROM stats WHERE rowid=?', (dead[1],))
+                dead[1] = None
+            s = self.seen.get(k)
+            if s is None or t - s[1] > FIGHT_TIMEOUT:
+                if n < 0:
+                    continue
+                s = self.seen[k] = [t, t, 0, 0, 0, 0, 0]
+            s[1] = t
+            if took:
+                s[2] += n
+            else:
+                s[6] += n
+                if ability in MELEE:
+                    s[3] += 1
+                    s[4] += n
+                    s[5] = max(s[5], n)
+
+    def _stats(self, t, mob):
+        k = mob.lower()
+        s, dead = self.seen.pop(k, None), self.died.get(k)
+        row = None
+        if s and s[2] > 0 and t - s[1] <= FIGHT_TIMEOUT and (not dead or s[0] > dead[0] + ALONE):
+            row = self.db.execute('INSERT INTO stats VALUES (?,?,?,?,?,?,?,?,?)',
+                                  (self.visit, t, k, s[2], max(1, t - s[0]), *s[3:])).lastrowid
+        self.died[k] = [t, row]
+
     def _kill(self, t, mob):
         if mob.endswith(' pet') or mob in self.players:
             return
@@ -149,10 +240,65 @@ class Recorder:
         if low != mob and f and any(tgt == low for _, tgt, _ in f.edges):
             mob = low
         self._add('kills', t, mob)
+        self._stats(t, mob)
 
     def _add(self, table, t, *row):
         self.db.execute(f'INSERT INTO {table} VALUES (?,?{",?" * len(row)})', (self.visit, t, *row))
         self.changes += 1
+        self.loot_changes += table == 'loot'
+        self.fac_changes += table == 'factions'
+        self.talk_changes += table == 'speech'
+
+    def _quiet(self):
+        self.said, self.gave, self.fell = (0, ''), (0, '', []), (0, '')   # (when, what you said), (when, to whom, [items]), (when, who died)
+        self.fought, self.spoke = {}, {}   # lower-case name -> last blow given or taken; -> (when, how, cue) of its last answer to you
+        self.waiting = []   # [(t, npc, text)] with no trigger so far: a threat, if a fight with it starts
+
+    def _speech(self, t, npc, text):
+        """The log does not say why an NPC speaks: it is taken from what happened just before (or, for a threat, after)."""
+        npc = clean(RE_ACTING.sub('', npc)).removesuffix("'s corpse")
+        k = npc.lower()
+        if npc in self.players or npc == self.parser.me or '.' in npc or RE_CHATTER.search(text):
+            return
+        how = cue = ''
+        hail = re.match(r'hail, *(.+)$', self.said[1], re.I)
+        last = self.spoke.get(k)
+        if self.gave[1] == k and t - self.gave[0] <= ANSWER:
+            how, cue = 'gave', ', '.join(self.gave[2])
+        elif t - self.said[0] <= ANSWER and (not hail or hail[1].strip().lower().lstrip('*#') == k):
+            how, cue = 'said', self.said[1]
+        elif last and t - last[0] <= 2 * ANSWER:   # still talking
+            how, cue = last[1:]
+        if how:
+            self.spoke[k] = t, how, cue
+            # ponytail: a player answering you nearby within 3 s would pass for an NPC, unless a channel, /who or tell named them before
+            if how == 'gave' or hail or not self.parser.is_friendly(npc):
+                self._add('speech', t, npc, how, cue, text)
+        elif self.parser.is_friendly(npc) and k not in self.fought:
+            self.waiting.append((t, npc, text))   # one plain word: a player or a pet, unless a fight shows it is a mob
+        elif self.fell[1] == k and t - self.fell[0] <= 1:
+            self._add('speech', t, npc, 'death', '', text)
+        elif t - self.fought.get(k, 0) <= FIGHT_TIMEOUT:
+            if not self.parser.is_friendly(npc):
+                self._add('speech', t, npc, 'fight', '', text)
+        else:
+            self.waiting.append((t, npc, text))
+
+    def _settle(self, t, close=False):
+        """Lines that waited: a fight with the speaker began, or none did in AGGRO seconds."""
+        left = []
+        for s, npc, text in self.waiting:
+            fight = self.fought.get(npc.lower(), 0) >= s
+            if not fight and not close and t - s <= AGGRO:
+                left.append((s, npc, text))
+            elif npc not in self.players and not self.parser.is_friendly(npc):
+                self._add('speech', s, npc, 'attack' if fight else '', '', text)
+        self.waiting = left
+
+    def _standing(self, src, trade):
+        for t, faction, up, n in self.standing:
+            self._add('factions', t, faction, src, trade, up, n)
+        self.standing = []
 
     def _flag(self, col):
         if (self.visit, col) not in self.flags:
@@ -227,10 +373,16 @@ def named_mobs(db):
             lower.add(k)
         most[k] = max(n, most.get(k, 0))
     out = {k for k, n in most.items() if k not in lower and n <= NAMED_MAX}
-    out |= {m.lower() for m, in db.execute('SELECT DISTINCT mob FROM cons WHERE rare')}
-    for mob, named in db.execute('SELECT mob, named FROM labels'):
+    for mob, named in name_marks(db).items():
         (out.add if named else out.discard)(mob)
     return out
+
+
+def name_marks(db):
+    """{lower-case mob: named?} from what is known for sure: the game's 'a rare creature', then your own label."""
+    marks = {m.lower(): True for m, in db.execute('SELECT DISTINCT mob FROM cons WHERE rare')}
+    marks.update((mob, bool(named)) for mob, named in db.execute('SELECT mob, named FROM labels'))
+    return marks
 
 
 def _encounters(v, named, edits):
@@ -272,6 +424,19 @@ def drops(rows):
     return sorted(out.values(), key=lambda d: (-d[1], d[0]))
 
 
+def mob_stats(rows):
+    """[(hp, secs, hits, melee, top, dmg)], one per kill -> what the Database tab shows. The lowest and highest tenth of
+    the HP values are left out: a mob fought partly out of range of your log reads low."""
+    if not rows:
+        return None
+    hp = sorted(r[0] for r in rows)
+    cut = len(hp) // 10
+    hits, dmg, secs = (sum(r[i] for r in rows) for i in (2, 5, 1))
+    return {'kills': len(rows), 'hp': int(median(hp)), 'low': hp[cut], 'high': hp[-1 - cut],
+            'secs': int(median(r[1] for r in rows)), 'top': max(r[4] for r in rows),
+            'avg': sum(r[3] for r in rows) / hits if hits else 0, 'dps': dmg / secs}
+
+
 def spawn_label(seen, vs, named, crawl):
     """How sure we can be that a mob is always there: seen = the visits it was killed or conned in, of vs."""
     n, total = len(seen), len(vs)
@@ -300,7 +465,12 @@ def view(db, base, key=None):
     vs = [v for v in every if key is None or v.key[:2] == key[:2] and key[2] in (None, v.tier)]
     # spawn counts: visits you killed something in; a crawl only once completed (one you tagged by hand was not)
     counted = [v for v in vs if v.kills and (v.mode != 'crawl' or v.crawl)]
-    mobs, chests, encs = {}, {}, {}
+    mobs, chests, encs, stats = {}, {}, {}, {}
+    ids = {v.id for v in vs}
+    for v, mob, *row in db.execute('SELECT visit, mob, hp, secs, hits, melee, top, dmg FROM stats WHERE visit IN '
+                                   '(SELECT id FROM visits WHERE base=?)', (base,)):
+        if v in ids:
+            stats.setdefault(mob, []).append(row)
 
     def mob_row(name):
         m = mobs.setdefault(name.lower(), {'name': name, 'kills': 0, 'loot': [], 'seen': []})
@@ -341,13 +511,50 @@ def view(db, base, key=None):
                      'level': f'{min(lv)}–{max(lv)}' if len(lv) > 1 else str(*lv),
                      # over every version at once a count says nothing: each has its own mobs
                      'spawn': spawn_label(seen, counted, k in named, crawl) if key and counted and m['kills'] else '',
-                     'drops': drops(m['loot'])})
+                     'stats': mob_stats(stats.get(k)), 'drops': drops(m['loot'])})
     rows.sort(key=lambda r: (not r['kills'], not r['named'], -r['kills'], r['name'].lower()))
     return {'visits': vs, 'mobs': rows,
             'encounters': [{**e, 'loot': sorted(([d[0], len(d[1]), *d[2:]] for d in e['loot'].values()),
                                                 key=lambda d: (-d[1], d[0]))}
                            for e in sorted(encs.values(), key=lambda e: -e['clears'])],
             'chests': {src: drops(r) for src, r in sorted(chests.items())}}
+
+
+def faction_sources(db):
+    """[(faction, src, handed in?, raises it?, zone, times, least, most points or None, last time)]: what your kills and hand-ins did.
+    A change at the end of the scale has no points, so its amount is unknown until it happens away from it."""
+    return db.execute('SELECT faction, MIN(src), trade, up, base, COUNT(*), MIN(n), MAX(n), MAX(t) FROM factions JOIN visits ON id = visit '
+                      'GROUP BY faction, LOWER(src), trade, up, base').fetchall()
+
+
+def speech(db, me=''):
+    """What NPCs said to or near you: {lower-case name: {'name', 'zones': {base}, 'n', 'last', 'lines': [{'text', 'n', 'how', 'cues': [..], 'zones'}]}},
+    the lines in the order first heard. A line's how is what set it off most often; your name in it is written as 'you'."""
+    out, players = {}, {r[0] for r in db.execute('SELECT name FROM players')}
+    for npc, how, cue, text, t, base in db.execute('SELECT npc, how, cue, text, t, base FROM speech JOIN visits ON id = visit ORDER BY t'):
+        if npc in players:   # known as a player only later in the log
+            continue
+        k = npc.lower()
+        if me:
+            text = re.sub(rf'\b{re.escape(me)}\b', 'you', text)
+        text = re.sub(r'(?<=, )([A-Z][a-z]+)(?=[.!?,]|$)', lambda m: '(player)' if m[1] in players and m[1].lower() != k else m[1], text)
+        p = out.setdefault(k, {'name': npc, 'zones': set(), 'n': 0, 'last': 0, 'lines': {}})
+        ln = p['lines'].setdefault(text, {'text': text, 'n': 0, 'hows': {}, 'cues': {}, 'zones': set()})
+        for x in (p, ln):
+            x['n'] += 1
+            x['zones'].add(base)
+        p['last'] = t
+        ln['hows'][how] = ln['hows'].get(how, 0) + 1
+        if cue:
+            c = ln['cues'].setdefault(cue.lower(), [cue, 0, how])
+            c[1] += 1
+    for p in out.values():
+        p['lines'] = list(p['lines'].values())
+        for ln in p['lines']:
+            known = {h: n for h, n in ln['hows'].items() if h} or ln['hows']   # one seen trigger says more than ten unknown
+            ln['how'] = max(HOWS, key=lambda h: known.get(h, 0))
+            ln['cues'] = [c[0] for c in sorted(ln['cues'].values(), key=lambda c: -c[1]) if c[2] == ln['how']]
+    return out
 
 
 # ---- your corrections (kept when a log is read again) ----
@@ -433,6 +640,97 @@ if __name__ == '__main__':
     assert [r['name'] for r in view(db, 'Crypt')['mobs'] if r['named']] == ['a crypt rat', 'Bone Lord']
     label_mob(db, 'a crypt rat', False)
     assert [r['name'] for r in view(db, 'Crypt')['mobs'] if r['named']] == ['Bone Lord']
+
+    # HP and hits: damage shields count, heals come off, and two of one name at once are left out
+    lines = '''\
+00:00 You have entered Cave.
+01:00 A bat bites YOU for 5 points of damage.
+01:01 You slash a bat for 60 points of damage.
+01:02 A bat is tormented by YOUR frost for 10 points of non-melee damage.
+01:03 A bat healed itself for 20 hit points by Mend.
+01:04 A bat bites YOU for 9 points of damage.
+01:05 a bat has taken 50 damage from your Bane.
+01:10 You have slain a bat!
+02:00 You slash a bat for 100 points of damage.
+02:01 You have slain a bat!
+02:04 A bat bites YOU for 30 points of damage.
+02:05 You slash a bat for 70 points of damage.
+02:06 You have slain a bat!
+03:00 You slash a bat for 102 points of damage.
+03:04 You have slain a bat!'''
+    for _ in range(2):
+        p = Parser('Hero')
+        rec = Recorder(db, p, 'Hero_server')
+        for ln in lines.splitlines():
+            ln = f'[Tue Dec 22 10:{ln[:5]} 2026] {ln[6:]}'
+            p.feed(ln)
+            rec.feed(ln)
+    bat, = view(db, 'Cave')['mobs']
+    assert bat['kills'] == 4 and bat['stats'] == {'kills': 2, 'hp': 101, 'low': 100, 'high': 102, 'secs': 7, 'top': 9,
+                                                  'avg': 7, 'dps': 1}, bat
+
+    # a faction change belongs to the kill or the trade right after it
+    lines = '''\
+00:00 You have entered Hill.
+01:00 Your faction standing with Orcs has been adjusted by -5.
+01:00 Your faction standing with Elves could not possibly get any better.
+01:00 You receive 3 gold from the corpse.
+01:00 An orc pawn has been slain by Isolde!
+01:01 Your faction standing with Orcs has been adjusted by -8.
+01:01 You have slain an orc pawn!
+02:00 Your faction standing with Elves has been adjusted by 11.
+02:00 You receive 5 copper from Elder Fay.
+02:00 Your faction standing with Elves has been adjusted by 11.
+02:01 You complete the trade with Elder Fay.
+03:00 Your faction standing with Orcs has been adjusted by -99.
+03:09 You have slain a bat!'''
+    for _ in range(2):
+        p = Parser('Hero')
+        rec = Recorder(db, p, 'Hero_server')
+        for ln in lines.splitlines():
+            ln = f'[Wed Dec 23 10:{ln[:5]} 2026] {ln[6:]}'
+            p.feed(ln)
+            rec.feed(ln)
+    assert sorted((r[:8] for r in faction_sources(db)), key=str) == [
+        ('Elves', 'Elder Fay', 1, 1, 'Hill', 2, 11, 11), ('Elves', 'an orc pawn', 0, 1, 'Hill', 1, None, None),
+        ('Orcs', 'an orc pawn', 0, 0, 'Hill', 2, 5, 8)], faction_sources(db)
+
+    # what set a line off is what happened just before it, or the fight that follows
+    lines = '''\
+00:00 You have entered Dock.
+00:01 Isolde tells the group, 'hi'
+00:10 You say, 'Hail, Elder Fay'
+00:11 Elder Fay says, 'Hello there, Hero.  Do you want a [task]?'
+00:12 Isolde says, 'Hail, Elder Fay'
+00:16 Elder Fay says, 'Or [another one]?'
+01:00 You offered 1 Rat Ear to Elder Fay.
+01:00 You offered 1 Rat Tail to Elder Fay.
+01:01 Elder Fay says 'Thanks, Hero!'
+02:00 A smuggler says, 'Time to die, Isolde.'
+02:04 A smuggler hits YOU for 5 points of damage.
+02:06 A smuggler says, 'Time to die, Hero.'
+02:20 You have slain a smuggler!
+02:20 A smuggler says, 'Argh!'
+03:00 Klok Fay says, 'Welcome to my shop, Hero. You would probably find a Coin handy.'
+03:01 Fluffy says, 'Attacking a rat Master.'
+03:02 Stranger says, 'anyone selling?'
+04:00 Old Tom suddenly gasps and says, 'It's gone!'
+05:00 You have entered Town.'''
+    for _ in range(2):
+        p = Parser('Hero')
+        rec = Recorder(db, p, 'Hero_server')
+        for ln in lines.splitlines():
+            ln = f'[Thu Dec 24 10:{ln[:5]} 2026] {ln[6:]}'
+            p.feed(ln)
+            rec.feed(ln)
+    d = speech(db, 'Hero')
+    assert set(d) == {'elder fay', 'a smuggler', 'old tom'}, set(d)
+    assert [(x['text'], x['how'], x['cues']) for x in d['elder fay']['lines']] == [
+        ('Hello there, you.  Do you want a [task]?', 'said', ['Hail, Elder Fay']), ('Or [another one]?', 'said', ['Hail, Elder Fay']),
+        ('Thanks, you!', 'gave', ['Rat Ear, Rat Tail'])], d['elder fay']
+    assert [(x['text'], x['how'], x['n']) for x in d['a smuggler']['lines']] == [
+        ('Time to die, (player).', 'attack', 1), ('Time to die, you.', 'fight', 1), ('Argh!', 'death', 1)], d['a smuggler']
+    assert d['old tom']['lines'][0]['text'] == "It's gone!" and d['old tom']['lines'][0]['how'] == '' and d['old tom']['zones'] == {'Dock'}
 
     class V:
         def __init__(self, party): self.party = party

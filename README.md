@@ -28,6 +28,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   - **Damage by player**: click a player to focus the next two charts on them.
   - **Top abilities** of the focused player: click one to open it in the Players table.
   - **Damage taken** by the focused player, per mob: click a mob to open Player review on it.
+- Damage shields count, both yours and the mobs', as **Damage shield (frost)**, **(thorns)** and so on.
 - **Players tab**: damage, DPS, hits, max, crit %, proc %, healing and damage taken per
   player/pet, drilling down to each skill and each target. Spell and melee icons come from
   the game files.
@@ -60,17 +61,36 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   click-through and which cards to show. Drag to move, corner to resize.
   **Overlays → Customize DPS meter…** picks the sections, their order, a vertical or horizontal layout,
   and whether cards sit across in a row or down as a list.
+- **Factions tab**: your standing with every faction, kept current: the game's export (type `/outputfile faction` in
+  game once) plus every change in your log since. Shows what this session gained or lost, per hour, and how far the next
+  level is. The quests' faction checks use the same live numbers. Pick a faction to see what raises and lowers it: your own
+  kills and hand-ins with the real points each gave, then the quests and mobs the wiki lists, by zone, with their /way.
+  The wiki's own point values do not match this game, so only its up or down is shown. Find also takes a mob's name.
+- **Big bank window** (**Bank** menu, off until you turn it on): all your bank bags in one resizable window, from
+  [EQ Legends Big Bank](https://github.com/RhinoInquiring/eq-legends-big-bank), for the skins `default`, `default_light` and
+  `default_modern`. The app installs it, so you need no download from there, and the menu can put the original window back.
+  While it is on, the app looks after it:
+  - **Your bags**: it refits the window each time you type `/outputfile inventory`. Load your skin again to see it. As one
+    in-game hotkey: `/outputfile inventory`, `/pause 40`, `/loadskin default 1`.
+  - **The launcher**: the game's launcher can restore the original bank window of `default` and `default_modern` when it
+    starts. The app puts the big bank back. If the game was already loaded, load your skin again.
+  - **Your screen**: **Auto** picks the slot size from the game's resolution (40 pixels from 1440 high, 30 below that) and
+    keeps the window within the screen. You can also pick 30 or 40 yourself.
 - **Respawn timers**: an overlay with a countdown for each named mob you kill in the zone you are in. The time is the
   shortest gap seen between your own kills of it, so a mob can be up earlier than shown, and it gets better as you farm. `~` marks a mob
   you have not timed yet (it borrows the zone's usual time), `≤` a time measured across visits. Right-click a mob to set
   its time yourself. Only for the open world and private zones: raids and dungeon crawls have no respawns. The log does
   not say that a zone is a crawl until you finish it, so right-click → This is a dungeon crawl when you start one.
+  A lower-case name counts as named if /con calls it a rare creature or you marked it in the Database tab.
+  - **Camp** (button in its title): every mob you kill gets a row, trash too, until you click it again or leave the zone.
+    `×3` is how many of that name spawn there, worked out from your kills like the respawn time (it takes one round);
+    right-click to correct either. "One every 7:00" is the average time between kills of it.
 - **Alerts** (Overlays → Alerts, off at first): a banner over the game and a sound when you are stunned or summoned,
   get a tell, /con a rare creature, or a respawn timer runs out. Optional: resists, interrupts, buffs fading, and any
   text of your own. **Customize alerts…** picks which, their sounds and where the banner sits.
 - **Epic tracker**: a second overlay listing the Epic 1.0 quest items for the zone you are in,
   your classes first (read from `/who`), with a ✓ on items you have. "Have" comes from the
-  game's inventory export (type `/outputfile inventory` in game) plus anything looted since.
+  game's inventory export (type `/outputfile inventory` in game) plus what you looted, merged or destroyed since.
   Right-click for all zones, only your classes, hiding collected items, or picking classes.
   Checklist from the [EQ Legends wiki](https://eqlwiki.com/Epic_1.0_Checklist_by_Zones).
 - **Database tab**: every mob you killed and item you looted, by zone and version of the zone (open world, instance,
@@ -81,12 +101,30 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
     [EQ Legends wiki](https://eqlwiki.com) (`tools/build_icons.py` rebuilds that list). Each mob has its
     level (from `/con`), kills, and in how many visits it was there. A named is one `/con`
     calls "a rare creature", or a proper name that dies at most 3 times a visit.
+    The log never states HP, so it is worked out: the damage a mob took until it died, damage shields included, less what
+    it was healed for. Only kills with no second mob of the same name in the fight count. It reads low when others
+    hit the mob out of range of your log. Above the drops: how long it took to kill, and how hard it hit.
   - **Encounters**: bosses that share a chest (named kills at most 90 s apart before you loot it) and what it held.
+  - **What they say**: what NPCs said to or near you, by zone, and what set it off: what you said, what you handed in, a
+    fight, its death. The log does not state that, so it is taken from what happened just before (or, for a threat, after);
+    a line with nothing near it says so. What you can say back is a button that copies the `/say` command. Search it for
+    any word, in one zone or all. Pets and shopkeepers' sales talk are left out. It stays in your own database.
   - **Visits**: every time you were in the zone. Right-click a mob, encounter or visit to correct it, or
     a mob or item to look it up on the EQ Legends wiki or Allakhazam in your browser (Lucy too, for items
     in your loot filter or inventory export: those files have the item id it needs). A dungeon crawl is only recognised
     once completed; tag one you left early yourself.
   - Saved in `.eq-log-parser.db` in your user folder.
+- **Items tab**: about 12,000 items from the [EQ Legends wiki](https://eqlwiki.com), plus anything in your own log it lacks.
+  - Search by name, effect, mob or zone; filter by slot, class, and what you hold or looted; click a column to sort (best first).
+  - An item shows its stats and where yours is, then: what you looted it from, its quests (reward, hand in or only
+    mentioned), who drops it with level and chance, who sells it, how it is made and what it is used to make.
+  - Pick a row for a button that copies its `/way`, opens the quest or shows the other item; double-click does the same.
+    Double-click an item in the Database or Quests tab to open it here.
+  - **+ slider**: the stats at +0 to +11, starting at your own + (from the inventory export), with a box for a filled Amplification
+    slot at +11. The rules are those of the wiki's slider, checked against item windows of two +11 weapons in game; amplified
+    armor and items that list their own Void resist are not confirmed. Damage bonus is for character level 55.
+  - The app itself never contacts the wiki for this;
+    `tools/build_items.py` rebuilds the list. Wiki content is CC BY-NC-SA 4.0 and must stay free.
 - **Quests tab + quest tracker**: about 900 quests from the [EQ Legends wiki](https://eqlwiki.com).
   - **All quests**: search by name, item, reward, giver or zone; filter by class, zone, level, only quests with a
     walkthrough, or only quests you hold an item for. **In my zone** (in the zone list) shows the quests that start in
@@ -96,6 +134,9 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
     progress saved per character; click a step to check it off (every class's Epic 1.0, the Crusader's Tests and the
     Plane of Sky tests included; for tests you pick which one you're doing). Class epics have an **Epic items** page too.
     The other quests open on the wiki.
+  - **What to say**: Details lists what you say to each NPC, in the wiki's order. Click a phrase to copy it as `/say ...`, then
+    paste it in the game's chat. Walkthrough steps that tell you to say something have the same button.
+    `tools/build_catalog.py --say` renews only these.
   - **Track in overlay** puts a quest in the quest tracker overlay, which shows either the current and next step or the
     full walkthrough. The tracked quest stays on top of the list.
   - With the game's exports (`/outputfile achievements` and `/outputfile faction` in game) Details also shows a quest's
@@ -103,6 +144,8 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   - **Items you hold**: the items in your `/outputfile inventory` export (plus loot since) that a quest's page names, and
     which quests those are. **Just looted** at the top lists the newest ones you kept, so you don't have to search.
     "Hand in" = the page says to give it; "Mentioned" = named for any other reason, so check the page first.
+    The buttons show only what is worn, in your bags, in the bank, the shared bank or on a key ring, and each item says
+    which bag it is in. The epic tracker and quest steps say it too. It is as old as your last `/outputfile inventory`.
   - `tools/build_catalog.py` rebuilds the quest list and `tools/build_quests.py` the epic walkthroughs (a few seconds
     each). The app itself never contacts the wiki for them.
 - **Epic items and waypoints**: epic steps that hand you an item you already hold (inventory
@@ -114,7 +157,8 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   click its waypoint button to copy it (the step is not checked off), or right-click the quest tracker. `tools/build_locs.py` rebuilds them.
 - **Fights** hold several mobs: one ends 10 s after the last mob dies (30 s of quiet if
   nothing dies). **Sessions** end after 30 min idle or a new login.
-- **Live**: follows the log while you play, updating every second.
+- **Live**: follows the log while you play, updating every second. The next start reads on from where it stopped, not the whole log
+  again (kept in `%LOCALAPPDATA%\EQ Log Parser\cache`; safe to delete).
 
 ## Install
 

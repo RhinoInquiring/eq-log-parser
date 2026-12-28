@@ -10,19 +10,23 @@ import time
 import webbrowser
 import tkinter as tk
 from datetime import datetime
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import alerts
 import applog
+import bankui
 from applog import log
 from charts import REST, TAKEN, YOU, BarList, Timeline
 from eqlog import FIGHT_GAP, STEP, Parser, Session, merge, player_from_path
 from icons import Icons
 import dbtab
 import epic
+import factions
+import itemtab
 import mobdb
 import catalog
 import quests
+import resume
 import timers
 import update
 from overlay import CustomizeWindow, EpicOverlay, Overlay, QuestOverlay, load_cfg, save_cfg, short
@@ -64,6 +68,8 @@ def dark_theme(root):
                  lightcolor=BG, darkcolor=BG, troughcolor=BG, focuscolor=SEL, font=(FONT, 10))
     st.configure('Treeview', background=PANEL, fieldbackground=PANEL, foreground=FG, rowheight=22, borderwidth=0)
     st.map('Treeview', background=[('selected', SEL)], foreground=[('selected', '#ffffff')])
+    st.configure('Roomy.Treeview', rowheight=30)
+    st.configure('Section.TLabel', foreground=DIM, font=(FONT, 9, 'bold'))
     st.configure('Treeview.Heading', background=BG, foreground=DIM, relief='flat', font=(FONT, 9, 'bold'))
     st.map('Treeview.Heading', background=[('active', LINE)])
     st.configure('TNotebook', background=BG, borderwidth=0)
@@ -73,8 +79,9 @@ def dark_theme(root):
     st.map('TButton', background=[('active', SEL)])
     st.configure('Vertical.TScrollbar', background=PANEL, arrowcolor=DIM, borderwidth=0)
     st.map('Vertical.TScrollbar', background=[('active', SEL)])
+    st.configure('Horizontal.TProgressbar', background=ACCENT, troughcolor=BG, bordercolor=LINE, lightcolor=ACCENT, darkcolor=ACCENT)
     st.configure('TCheckbutton', background=BG, foreground=FG, indicatorbackground=PANEL, indicatorforeground=ACCENT)
-    st.map('TCheckbutton', background=[('active', BG)], indicatorbackground=[('selected', PANEL)])
+    st.map('TCheckbutton', background=[('active', BG)], foreground=[('disabled', '#5a606c')], indicatorbackground=[('selected', PANEL)])
     st.configure('TCombobox', background=PANEL, foreground=FG, arrowcolor=FG)
     st.map('TCombobox', fieldbackground=[('readonly', PANEL)], foreground=[('readonly', FG)],
            selectbackground=[('readonly', PANEL)], selectforeground=[('readonly', FG)], background=[('active', SEL)])
@@ -136,8 +143,9 @@ def make_tree(parent, cols, widths, first=None):
         tv.heading('#0', text=first[0], anchor='w')
         tv.column('#0', width=first[1], minwidth=first[1] * 3 // 4, stretch=True)
     for c, w in zip(cols, widths):
-        tv.heading(c, text=c)
-        tv.column(c, width=w, anchor='w' if w >= 120 else 'e', stretch=w >= 120)
+        side = 'w' if w >= 120 else 'e'   # the heading sits over its values
+        tv.heading(c, text=c, anchor=side)
+        tv.column(c, width=w, anchor=side, stretch=w >= 120)
     tv.tag_configure('actor', background='#2b2f39', foreground=ACCENT, font=(FONT, 10, 'bold'))
     tv.tag_configure('heal', foreground='#7fc98f')
     tv.tag_configure('target', foreground=DIM)
@@ -147,8 +155,8 @@ def make_tree(parent, cols, widths, first=None):
     tv.tag_configure('pin', foreground='#7fb2ff', font=(FONT, 10, 'bold'))
     sb = ttk.Scrollbar(frame, orient='vertical', command=tv.yview)
     tv.configure(yscrollcommand=sb.set)
+    sb.pack(side='right', fill='y')   # before the table, or a narrow window has no room left for it
     tv.pack(side='left', fill='both', expand=True)
-    sb.pack(side='right', fill='y')
     return frame, tv
 
 
@@ -408,6 +416,7 @@ class App:
         self.lock = threading.Lock()
         self.timer_ov = self.alerts_win = None
         self.alerts = alerts.Alerts()
+        self.bank, self.game_dir = bankui.Watch(), ''
         self.db = self.recorder = None   # mob database; None if its file cannot be used
         try:
             self.db = mobdb.connect()
@@ -430,7 +439,7 @@ class App:
         self.errs.pack(side='right', padx=(0, 14))
         self.errs.bind('<Button-1>', lambda e: os.startfile(applog.LOG_DIR))
 
-        sections = ttk.Notebook(root, style='Section.TNotebook')   # top level: Combat | Quests | Database
+        sections = ttk.Notebook(root, style='Section.TNotebook')   # top level: Combat | Quests | Database | Items | Factions
         sections.pack(fill='both', expand=True)
         # app controls sit on the right of the section tab row
         ctl = ttk.Frame(root)
@@ -453,10 +462,28 @@ class App:
                                            for w in (self.overlay, self.epic, self.quest_ov, self.timer_ov) if w])
         ov['menu'] = m
         ov.pack(side='left')
+        self.bank_on = tk.BooleanVar(value=load_cfg().get('bank_watch', False))
+        bk = ttk.Menubutton(ctl, text='Bank')
+        m = tk.Menu(bk, tearoff=0)
+        m.add_checkbutton(label='Keep the big bank window fitted to my bags', variable=self.bank_on, command=self.toggle_bank)
+        m.add_separator()
+        self.bank_size = tk.StringVar(value='auto')   # load() sets the real one, it needs the game folder
+        for value, label in (('auto', 'Slot size: auto, from your resolution'), ('30', 'Slot size: 30 pixels'), ('40', 'Slot size: 40 pixels')):
+            m.add_radiobutton(label=label, value=value, variable=self.bank_size, command=self.resize_bank)
+        m.add_separator()
+        m.add_command(label='Put the original bank window back', command=self.restore_bank)
+        bk['menu'] = m
+        bk.pack(side='left', padx=(6, 0))
         ttk.Button(ctl, text='Open log…', command=self.open).pack(side='left', padx=(6, 0))
         ttk.Button(ctl, text='App logs', command=lambda: os.startfile(applog.LOG_DIR)).pack(side='left', padx=(6, 0))
         self.sections = sections
         self.banner = None
+        # strip across the top while a log is read; load_bar() shows it
+        self.loading, self.load_bar_id, self.read_part = ttk.Frame(root, style='Tile.TFrame', padding=(14, 10)), None, None
+        self.load_text = ttk.Label(self.loading, background=PANEL, foreground=ACCENT, font=(FONT, 11, 'bold'))
+        self.load_text.pack(anchor='w', pady=(0, 6))
+        self.load_prog = ttk.Progressbar(self.loading, maximum=1)
+        self.load_prog.pack(fill='x')
         if load_cfg().get('update_check', True):   # set "update_check": false in the settings file to turn off
             root.after(3000, self.check_update)
         combat = ttk.Frame(sections)
@@ -465,6 +492,14 @@ class App:
         sections.add(self.quest_tab.frame, text='Quests')
         self.db_tab = dbtab.DatabaseTab(sections, make_tree, self.lock)
         sections.add(self.db_tab.frame, text='Database')
+        self.item_tab = itemtab.ItemTab(sections, make_tree, self.lock, self.open_quest, self.quest_tab.copy_way)
+        sections.add(self.item_tab.frame, text='Items')
+        self.db_tab.copy = self.quest_tab.copy_way
+        self.db_tab.open_item = self.quest_tab.catalog.open_item = self.open_item
+        self.fac_tab = factions.FactionTab(sections, make_tree, self.lock, self.open_quest, self.quest_tab.copy_way)
+        sections.add(self.fac_tab.frame, text='Factions')
+        self.fill_tabs = lambda: None   # gives the tab on screen its data; set by _tick
+        sections.bind('<<NotebookTabChanged>>', lambda e: root.after_idle(lambda: self.fill_tabs()))   # not only at the next tick
         body = ttk.PanedWindow(combat, orient='horizontal')
         body.pack(fill='both', expand=True)
         fr, self.side = make_tree(body, ('Length', 'Kills'), (60, 45), ('Sessions & fights', 235))
@@ -667,14 +702,17 @@ class App:
         if key != getattr(self, '_timer_key', None):   # a kill, a /con, a new zone or a changed tag
             zone, base, inst, mode = self.db.execute(f'SELECT zone, base, instance, {mobdb.MODE_SQL} FROM visits WHERE id=?', (rec.visit,)).fetchone()
             up = {m.lower(): t for m, t in self.db.execute('SELECT mob, MAX(t) FROM cons WHERE visit=? GROUP BY mob', (rec.visit,))}
-            self._timer_key, self._timer_src = key, (timers.kill_rows(self.db, base), (inst, zone), base, up, mode)
-        rows, here, base, up, mode = self._timer_src
+            self._timer_key, self._timer_src = key, (timers.kill_rows(self.db, base), (inst, zone), base, up, mode, mobdb.name_marks(self.db))
+        rows, here, base, up, mode, marks = self._timer_src
         f, now = p.fight, self.now()
         if f:   # a mob in a fight that began after its last kill is up
             up = {**up, **{n.lower(): f.start for k in f.edges for n in k[:2]}}
+        camp = self.timer_ov and self.timer_ov.camp
+        if camp and camp['visit'] != rec.visit:   # you left
+            camp = self.timer_ov.camp = None
         own = (self.timer_ov.times if self.timer_ov else self.timer_times()).get(base, {})
-        return {'zone': here[1], 'base': base, 'mode': mode, 'now': now,
-                'rows': timers.timers(rows, rec.visit, here, now, own, up) if mode in timers.MODES else []}
+        return {'zone': here[1], 'base': base, 'mode': mode, 'visit': rec.visit, 'now': now,
+                'rows': timers.timers(rows, rec.visit, here, now, own, up, marks, camp) if mode in timers.MODES else []}
 
     def tag_crawl(self, on):
         """The log only shows a dungeon crawl once it is finished, so you can say it is one."""
@@ -694,6 +732,8 @@ class App:
         seen = self._due = getattr(self, '_due', set())
         for r in td['rows']:
             k = (r['mob'], r['killed'])
+            if not r.get('named', True) and not self.timer_ov.camp_alerts:
+                continue
             if r['due'] and 0 <= td['now'] - r['due'] < 10 and k not in seen:
                 seen.add(k)
                 self.alerts.spawn(r['mob'], td['now'])
@@ -711,6 +751,64 @@ class App:
             self.alerts_win = alerts.AlertsWindow(self.root, self.alerts, self.alert_banner(),
                                                   lambda: self.alerts_on.set(self.alerts.s['on']))
 
+    # ---- big bank window ----
+    def set_bank(self, on):
+        self.bank_on.set(on)
+        cfg = load_cfg()
+        cfg['bank_watch'], cfg['bank_size'] = on, self.bank_size.get()
+        save_cfg(cfg)
+        self.bank.start(self.game_dir) if on else self.bank.halt()
+
+    def bank_px(self):
+        v = self.bank_size.get()
+        return v if v == 'auto' else int(v)
+
+    def resize_bank(self):
+        self.bank.px = self.bank_px()
+        cfg = load_cfg()
+        cfg['bank_size'] = self.bank_size.get()
+        save_cfg(cfg)
+        if bankui.installed(self.game_dir):
+            try:
+                bankui.fit(self.game_dir, self.bank.px)
+                self.bank.note = 'bank resized, load your skin again'
+            except bankui.PROBLEMS as e:
+                log.warning('Big bank not resized: %s', e)
+                messagebox.showerror('Big bank window', f'Not resized. {e}')
+
+    def toggle_bank(self):
+        on, title = self.bank_on.get(), 'Big bank window'
+        if on and not bankui.usable(self.game_dir):
+            on = False
+            messagebox.showinfo(title, "Open a log from the game's own Logs folder first, so that the game is found.")
+        elif on and not bankui.installed(self.game_dir):
+            on = messagebox.askyesno(title, 'This shows all your bank bags in one window. It replaces the bank window of the skins '
+                                     'default, default_light and default_modern. The originals are kept, and '
+                                     '"Put the original bank window back" in this menu undoes it.\n\nInstall it?')
+            if on:
+                try:
+                    bankui.install(self.game_dir, self.bank_px())
+                    messagebox.showinfo(title, 'Installed. In game, type /loadskin default 1 (or the name of your skin).\n\n'
+                                        'After changing a bank bag, type /outputfile inventory, wait a few seconds, then load the skin again.')
+                except bankui.PROBLEMS as e:
+                    on = False
+                    log.warning('Big bank not installed: %s', e)
+                    messagebox.showerror(title, f'Not installed. {e}')
+        self.set_bank(on)
+
+    def restore_bank(self):
+        title = 'Big bank window'
+        if not bankui.installed(self.game_dir):
+            messagebox.showinfo(title, 'The original bank window is already in place.')
+        elif messagebox.askyesno(title, 'Put the original bank window back in every skin and stop refitting?'):
+            self.set_bank(False)
+            try:
+                bankui.restore(self.game_dir)
+                messagebox.showinfo(title, 'Done. In game, type /loadskin default 1 (or the name of your skin).')
+            except bankui.PROBLEMS as e:
+                log.warning('Original bank window not restored: %s', e)
+                messagebox.showerror(title, str(e))
+
     def alert_banner(self):
         self.alert_bar = getattr(self, 'alert_bar', None) or alerts.Banner(self.root, self.alerts)
         return self.alert_bar
@@ -726,41 +824,43 @@ class App:
             log.exception('Could not show an alert')
         self.root.after(100, self.poll_alerts)
 
+    def update_factions(self, events, now):
+        ex, ses = self.exports, self.parser.sessions
+        key = (id(self.parser), len(events), ex.fac_mtime)
+        if key != getattr(self, '_fac_key', None):
+            self._fac_key, ex.live = key, factions.replay(ex.factions, ex.fac_mtime or 0, events)
+        if ses:
+            self.fac_tab.update(events, ex.live, ex.fac_mtime, ses[-1].start, ses[0].start, now,
+                                self.db if self.recorder and self.parser.live else None, self.recorder.fac_changes if self.recorder else 0)
+
     def quests_changed(self):
         if self.quest_ov:
             self.quest_ov.follow = True
             self.quest_ov.redraw()
 
+    def open_item(self, name):
+        """Show an item in the Items tab, from any other tab."""
+        self.sections.select(self.item_tab.frame)
+        self.item_tab.open(name)
+
+    def open_quest(self, title):
+        self.sections.select(self.quest_tab.frame)
+        self.quest_tab.catalog.open(title)
+
     def bag_counts(self):
-        """(item key -> how many held, item key -> name): inventory export + items looted since it."""
-        inv = self.inventory
-        inv.refresh()
-        counts, names = dict(inv.counts), dict(inv.names)
-        since = inv.mtime or 0
-        for s in reversed(self.parser.sessions):
-            for t, item, _, _, kept in s.loot:
-                if kept and t > since:
-                    k = epic.item_key(item)
-                    counts[k] = counts.get(k, 0) + 1
-                    names.setdefault(k, item)
-            if s.end < since:
-                break
-        return counts, names
+        """Inventory.live(): how many of each item you hold, names, places and highest +; the export and the log since it."""
+        self.inventory.refresh()
+        return self.inventory.live(self.parser.bag)
 
     def current_zone(self):
         return next((s.zones[-1] for s in reversed(self.parser.sessions) if s.zones), None)
 
     def epic_data(self):
-        """Current zone, classes from /who, and items held: inventory export + anything looted since it."""
+        """Current zone, classes from /who, and items held: inventory export + what the log says since."""
         p, inv = self.parser, self.inventory
-        inv.refresh()
-        since = inv.mtime or 0
-        have = set(inv.keys)
-        for s in reversed(p.sessions):
-            have.update(epic.item_key(item) for t, item, _, _, kept in s.loot if kept and t > since)
-            if s.end < since:
-                break
-        return {'char': os.path.basename(self.path)[6:-4], 'zone': self.current_zone(), 'have': have, 'classes': [epic.CLASSES[a] for a in p.classes if a in epic.CLASSES],
+        counts, _, where, _ = self.bag_counts()
+        return {'char': os.path.basename(self.path)[6:-4], 'zone': self.current_zone(), 'have': set(counts),
+                'where': {k: epic.where_text(at) for k, at in where.items()}, 'classes': [epic.CLASSES[a] for a in p.classes if a in epic.CLASSES],
                 'export_age': time.time() - inv.mtime if inv.mtime else None}
 
     # ---- log reading ----
@@ -782,54 +882,95 @@ class App:
         save_cfg(cfg)
         self.parser = Parser(player_from_path(path))
         game_dir = os.path.dirname(os.path.dirname(os.path.abspath(path)))   # <game>/Logs/eqlog_*.txt
+        self.game_dir = game_dir
+        self.bank_size.set(load_cfg().get('bank_size') or bankui.size(game_dir))
+        self.bank.px = self.bank_px()
+        self.bank.start(game_dir) if self.bank_on.get() and bankui.usable(game_dir) else self.bank.halt()
         self.icons = Icons(game_dir)
         self.quest_tab.item_icon = self.icons.item_icon
         self.quest_tab.catalog.icon = self.icons.item_named
         self.db_tab.icon, self.db_tab.item_id = self.icons.item_named, self.icons.item_id
+        self.item_tab.icon, self.item_tab.stamp = self.icons.item_named, None
         name_server = os.path.basename(path)[6:-4]                          # eqlog_<Name>_<server>.txt
         self.inventory = epic.Inventory(game_dir, name_server)
         self.exports = quests.Exports(game_dir, name_server)
-        threading.Thread(target=self.icons.load_spells, daemon=True).start()
+        threading.Thread(target=self.warm, args=(self.icons,), daemon=True).start()
         self.path, self.n_fights, self.n_sess = path, 0, 0
         self.side.delete(*[i for i in self.side.get_children() if i not in PINS])
         self.side.delete(*self.side.get_children('zones'))
         self.zone_ids, self._zone_key = {}, None
         self.view = ('live',)
-        self.stop = threading.Event()
+        self.stop, self.read_part = threading.Event(), None
         with self.lock:
             self.recorder = self.db and mobdb.Recorder(self.db, self.parser, name_server)
-        threading.Thread(target=self.read, args=(path, self.parser, self.stop, self.recorder), daemon=True).start()
+            try:
+                offset = resume.load(path, self.parser, self.recorder) if self.recorder else 0
+            except sqlite3.Error:
+                log.exception('Mob database error; not recording until the app is restarted')
+                self.recorder, offset = None, 0
+        threading.Thread(target=self.read, args=(path, self.parser, self.stop, self.recorder, offset), daemon=True).start()
+        if self.load_bar_id:
+            self.root.after_cancel(self.load_bar_id)
+        self.load_bar_id = self.root.after(self.BAR_AFTER, self.load_bar)
 
-    def read(self, path, parser, stop, rec):
-        """Read the whole log, then keep tailing it for live play."""
-        buf, bad, t0 = '', 0, time.perf_counter()
+    BAR_AFTER = 300   # ms; a log that only has a little new in it is read by then
+
+    def load_bar(self):
+        """How far the log is read, until all of it is. read_part = (bytes read, of how many), set by read()."""
+        self.load_bar_id = None
+        if self.parser.live or not self.read_part:
+            self.loading.pack_forget()
+            return
+        done, size = self.read_part
+        self.load_prog['value'] = done / size if size else 1
+        self.load_text.config(text=f'Reading your log…  {100 * done // size if size else 100}%  ·  {done / 1e6:.0f} of {size / 1e6:.0f} MB')
+        if not self.loading.winfo_manager():
+            self.loading.pack(side='top', fill='x', before=self.sections)
+        self.load_bar_id = self.root.after(100, self.load_bar)
+
+    def read(self, path, parser, stop, rec, offset=0):
+        """Read the log from offset, then keep tailing it for live play."""
+        buf, bad, saved, t0 = b'', 0, offset, time.perf_counter()
         try:
-            fh = open(path, encoding='utf-8', errors='replace', newline='')
+            fh = open(path, 'rb')
+            fh.seek(offset)
+            size = os.path.getsize(path) - offset
+            self.read_part = 0, size
         except OSError:
             log.exception('Cannot open log file %s', path)
             return
         with fh:
             while not stop.is_set():
-                chunk = fh.read(1 << 20)
+                chunk = fh.read(1 << 18)
                 if not chunk:
                     if not parser.live:
                         with self.lock:
                             rec = self.save_db(rec)
                         parser.live = True
-                        log.info('Loaded %s lines: %d fights, %d sessions in %.1f s; now following live',
+                        log.info('Loaded %s lines: %d fights, %d sessions in %.1f s (%.1f MB of it new); now following live',
                                  f'{parser.lines:,}', len(parser.fights), len(parser.sessions),
-                                 time.perf_counter() - t0)
+                                 time.perf_counter() - t0, (fh.tell() - offset) / 1e6)
                     try:
                         if os.path.getsize(path) < fh.tell():   # log deleted / truncated by the game
                             log.warning('Log file shrank; reading it again from the start')
                             fh.seek(0)
-                            buf = ''
+                            buf, saved = b'', 0
+                        elif rec and resume.due(parser, fh.tell() - len(buf), saved):
+                            saved = fh.tell() - len(buf)
+                            with self.lock:
+                                if not stop.is_set():
+                                    resume.save(path, saved, parser, rec)
                     except OSError:
                         log.exception('Cannot check log file size')
+                    except sqlite3.Error:
+                        log.exception('Cannot save how far the log was read')
                     stop.wait(0.25)
                     continue
-                lines = (buf + chunk).split('\n')
-                buf = lines.pop()
+                text, nl, buf = (buf + chunk).rpartition(b'\n')
+                if not nl:
+                    continue
+                lines = text.decode('utf-8', 'replace').split('\n')
+                time.sleep(0.001)   # let the window have its turn between two parts
                 with self.lock:
                     if stop.is_set():   # another log was opened meanwhile
                         return
@@ -851,6 +992,17 @@ class App:
                                 log.error('More lines failed to parse; not logging further ones')
                     if parser.live:
                         rec = self.save_db(rec)
+                    else:
+                        self.read_part = min(fh.tell() - offset, size), size
+
+    @staticmethod
+    def warm(icons):
+        """Worker thread: the spell icons, then the wiki data of the Items and Factions tabs, so they open at once."""
+        icons.load_spells()
+        try:
+            itemtab.by_key(), itemtab.rewards(), factions.wiki()
+        except Exception:
+            log.exception('Cannot read the wiki data ahead')
 
     def save_db(self, rec):
         """Commit what the recorder added (under the lock). Returns it, or None once the database fails."""
@@ -1391,10 +1543,11 @@ class App:
                 zones = None
                 if zkey != getattr(self, '_zone_key', None):
                     self._zone_key, zones = zkey, {}
+                    kills = {}
+                    for x in p.fights:
+                        kills[x.sess, x.visit] = kills.get((x.sess, x.visit), 0) + len(x.kills)
                     for z, vs in p.zone_visits().items():
-                        t = sum(b - a for a, b in (p.visit_span(*x) for x in vs))
-                        k = sum(len(x.kills) for x in p.fights if x.sess >= 0 and (x.sess, x.visit) in vs)
-                        zones[z] = (t, k)
+                        zones[z] = sum(b - a for a, b in (p.visit_span(*x) for x in vs)), sum(kills.get(x, 0) for x in vs)
                 first = max(self.n_sess - 1, 0)
                 last = len(p.sessions) - 1
                 new_s = [(i, fmt_t(s.start, '%a %b %d  %H:%M'), fmt_dur(s.end - s.start), s.kills,
@@ -1402,6 +1555,7 @@ class App:
                 ov = self.overlay and self.overlay_data()
                 ep = self.epic and self.epic_data()
                 td = (self.timer_ov or self.alerts.s['on']) and self.timer_data()
+                fac, now = p.factions[:], self.now()
                 lines, is_live, stance, invoke = p.lines, p.live, p.stance, p.invocation
                 key = (len(p.fights), p.fight and p.fight.end)   # gem 1 from this session's Spellblade procs
                 if key != getattr(self, '_gem_key', None) and p.sessions:
@@ -1440,28 +1594,37 @@ class App:
                 self.due_alerts(td)
             qd = {'char': os.path.basename(self.path)[6:-4], 'classes': [epic.CLASSES[a] for a in p.classes if a in epic.CLASSES]}
             self.exports.refresh()
-            qd['exports'] = (self.exports.ach_mtime, self.exports.fac_mtime)   # redraw the overlay when they change
-            counts, names = self.bag_counts()
-            stamp = (self.inventory.mtime, sum(counts.values()), len(counts))
+            self.update_factions(fac, now)
+            qd['exports'] = self.exports.stamp   # redraw the overlay when they change
+            counts, names, where, best = self.bag_counts()
+            stamp = (self.inventory.mtime, sum(counts.values()), len(counts), len(p.bag))
             if stamp != getattr(self, '_bag_stamp', None):
                 self._bag_stamp, self.bag = stamp, quests.bags(counts, names)
                 self.progress.mark_held(qd['char'], self.bag)
             qd['bag'] = stamp
-            self.quest_tab.set_char(qd['char'], qd['classes'], self.exports, self.bag, counts, stamp)
+            self.quest_tab.set_char(qd['char'], qd['classes'], self.exports, self.bag, counts, stamp, where)
             self.quest_tab.catalog.set_zone(self.current_zone())
             self.quest_tab.catalog.set_loot(catalog.recent_loot(p.sessions))
             if self.quest_ov:
-                self.quest_ov.exports, self.quest_ov.bag = self.exports, self.bag
+                self.quest_ov.exports, self.quest_ov.bag, self.quest_ov.where = self.exports, self.bag, where
                 self.quest_ov.update(qd)
-            if self.recorder and is_live:
-                self.db_tab.update(self.db, self.recorder.changes)
+
+            def fill_tabs():
+                self.update_factions(fac, now)
+                if self.recorder and p.live:   # as it is now: the log may have finished loading since the tick
+                    self.db_tab.me = p.me
+                    self.db_tab.update(self.db, self.recorder.changes)
+                    self.item_tab.update(self.db, self.recorder.loot_changes, stamp, counts, names, where, best, qd['classes'])
+            self.fill_tabs = fill_tabs
+            fill_tabs()
             if self.view[0] in ('live', 'cur') or not hasattr(self, '_shown'):
                 self.refresh()
                 self._shown = True
             self.status.config(text=f'{p.me}  ·  {os.path.basename(self.path)}  ·  {lines:,} lines  ·  '
                                     f'{self.n_fights:,} fights  ·  {len(p.sessions):,} sessions'
                                     + (f'  ·  stance {stance or "?"}  ·  invocation {invoke or "?"}' if stance or invoke else '')
-                                    + (f'  ·  gem 1 {self._gem}' if getattr(self, '_gem', None) else ''))
+                                    + (f'  ·  gem 1 {self._gem}' if getattr(self, '_gem', None) else '')
+                                    + (f'  ·  {self.bank.note}' if self.bank.note else ''))
             self.live.config(text='●  Live' if is_live else 'Loading log…', foreground='#4fbf6a' if is_live else DIM)
             n = applog.errors.count
             self.errs.config(text=f'⚠ {n} error{"s" * (n != 1)} · open app logs' if n else '')
@@ -1484,4 +1647,11 @@ if __name__ == '__main__':
     if not path:
         log.warning('No eqlog_*.txt found in %s or the last folder used; asking', LOG_DIR)
     App(root, path)
+    root.update()
+    if getattr(sys, 'frozen', False):   # the picture shown since the exe was clicked; see build.bat
+        try:
+            import pyi_splash
+            pyi_splash.close()
+        except Exception:   # built without it
+            log.debug('No splash picture', exc_info=True)
     root.mainloop()

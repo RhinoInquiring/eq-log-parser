@@ -23,7 +23,7 @@ _V = '|'.join(sorted(map(re.escape, VERBS), key=len, reverse=True))
 
 RE_SPELL = re.compile(r'^(.+?) hit (.+?) for (\d+) points? of \w+ damage by (.+?)\.(?: \((.+)\))?$')
 RE_MELEE = re.compile(rf'^(.+?) ({_V}) (.+?) for (\d+) points? of damage\.(?: \((.+)\))?$')
-RE_AVOID = re.compile(rf'^(.+?) (?:tries|try) to (?:{_V}) (.+?), but (.+)!$')
+RE_AVOID = re.compile(rf'^(.+?) (?:tries|try) to (?:{_V}) (.+?), but (.+)!(?: \(.+\))?$')   # '... but misses! (Riposte)'
 AVOID = ('miss', 'dodge', 'parry', 'block', 'riposte', 'absorb')
 _OUTCOME = {'miss': 'miss', 'misses': 'miss', 'dodge': 'dodge', 'dodges': 'dodge', 'parry': 'parry',
             'parries': 'parry', 'block': 'block', 'blocks': 'block', 'riposte': 'riposte', 'ripostes': 'riposte'}
@@ -35,6 +35,9 @@ def outcome(text):
         return 'absorb'
     return _OUTCOME.get(text.rsplit(' ', 1)[-1].lower(), 'other')
 RE_DOT = re.compile(r'^(.+?) (?:has|have) taken (\d+) damage (?:from your (.+?)|from (.+?) by (.+?)|by (.+?))\.(?: \((.+)\))?$')
+SHIELD = 'Damage shield'
+# 'a gnoll is tormented by YOUR frost for 12 points of non-melee damage.', "YOU are burned by x's flames for ..."
+RE_SHIELD = re.compile(r"^(.+?) (?:is|are) \w+ by (YOUR|.+?)(?:'s?)? (\w+) for (\d+) points? of non-melee damage[.!]")
 RE_HEAL = re.compile(r'^(.+?) healed (.+?)(?: over time)? for (\d+)(?: \(\d+\))? hit points(?: by (.+?))?\.')
 RE_CAST = re.compile(r'^(.+?) begins? casting (.+?)\.$')
 RE_SLAIN_BY = re.compile(r'^(.+?) (?:has|have) been slain by (.+?)!$')
@@ -48,6 +51,10 @@ COPPER = {'platinum': 1000, 'gold': 100, 'silver': 10, 'copper': 1}
 # '... and stored it in your currency', '... to create a X +1'; chests: 'from Chest .--', 'from Reward Chest and sold ...'
 RE_LOOT = re.compile(r"^(--You have|You) looted (?:an? |(\d+) )?(.+?) from (.+?)(?:'s corpse)?\s*"
                      r"(?:\.--|and (?:sold|stored|merged) .*|to create .*)$")
+RE_MADE = re.compile(r'(?:corpse|Chest) +to create (?:an? )?(.+)$')   # it went into the copy you hold
+RE_MERGED = re.compile(r'^You have successfully merged two items together to create a new item: (.+)$')
+RE_DESTROYED = re.compile(r'^You successfully destroyed (\d+) (.+)\.$')
+RE_FACTION = re.compile(r'^Your faction standing with (.+?) (?:has been adjusted by (-?\d+)|could not possibly get any (better|worse))\.')
 RE_WHO = re.compile(r'^\[\d+ ([A-Z]{3}(?:/[A-Z]{3})*)\] (\S+) ')   # /who: '[55 SHD/MNK/SHM] Name (Race) ...'
 RE_STANCE = re.compile(r'^You assume an? (.+?) stance\.$')
 RE_INVOKE = re.compile(r'^You begin reciting the (.+?) invocation\.$')   # no 'done' line: this is the switch
@@ -153,10 +160,14 @@ class Parser:
         self.classes = []        # e.g. ['SHD', 'MNK', 'SHM'] from the player's latest /who line
         self.stance = self.invocation = None   # yours, from the latest switch; None until the log shows one
         self.zone = None         # zone you are in, carried into a new session until the next zone line
+        self.bag = []            # (t, item, what, how many) of changes to your bags, oldest first; see epic.Inventory.live
+        self.factions = []       # (t, faction, change, or 'better' / 'worse' = already at that end), oldest first
+        self._fac_end = {}       # faction -> the end its last line said it is at
         self._pending = {}       # spell -> when you began casting it, until it lands or is interrupted
         self.spell_hits = {}     # spell -> [your hits, hits that landed as a cast of yours]
         self._skill_t, self.skill_hits = {}, {}   # your melee skill -> last hit time / how many hits
         self.with_skill = {}     # (spell, skill) -> uncast hits of spell in the same second as a hit of skill
+        self.hit = None          # (source, target, ability, amount) of the line just read; a heal's amount is negative
         self._ts, self._t = None, 0
 
     # ponytail: "friendly" = you or any single-word name (players + pets); a single-word
@@ -173,6 +184,7 @@ class Parser:
         return name
 
     def feed(self, line):
+        self.hit = None
         line = line.rstrip('\r\n')
         if len(line) < 28 or line[0] != '[' or line[25] != ']':
             return
@@ -200,6 +212,15 @@ class Parser:
         if msg[:1] == '[' and (m := RE_WHO.match(msg)) and m[2] == self.me:
             self.classes = m[1].split('/')
             return
+        if msg.startswith('Your faction standing'):
+            if m := RE_FACTION.match(msg):
+                if m[2]:
+                    self._fac_end.pop(m[1], None)
+                    self.factions.append((t, m[1], int(m[2])))
+                elif self._fac_end.get(m[1]) != m[3]:   # said again with every kill; once is enough
+                    self._fac_end[m[1]] = m[3]
+                    self.factions.append((t, m[1], m[3]))
+            return
         if ' damage' in msg:
             if ' hit ' in msg and (m := RE_SPELL.match(msg)):
                 self._dmg(t, m[1], m[2], m[4], int(m[3]), m[5])
@@ -218,6 +239,8 @@ class Parser:
                 if m[4]:
                     return self._dmg(t, m[5], m[1], m[4], int(m[2]), m[7])
                 return self._dmg(t, '', m[1], m[6], int(m[2]), m[7])
+            if 'non-melee' in msg and (m := RE_SHIELD.match(msg)):
+                return self._dmg(t, m[2], m[1], f'{SHIELD} ({m[3]})', int(m[4]), None)
         elif ', but ' in msg:
             f = self.fight
             if f and not f.over(t) and (m := RE_AVOID.match(msg)):
@@ -234,9 +257,10 @@ class Parser:
         elif ' healed ' in msg:
             if m := RE_HEAL.match(msg):
                 f = self.fight
+                src = self._norm(m[1])
+                tgt = src if m[2] in SELF else self._norm(m[2])
+                self.hit = src, tgt, m[4] or 'heal', -int(m[3])
                 if f and not f.over(t):
-                    src = self._norm(m[1])
-                    tgt = src if m[2] in SELF else self._norm(m[2])
                     key = (src, tgt, m[4] or 'heal')
                     h = f.heals.get(key)
                     if h:
@@ -260,8 +284,19 @@ class Parser:
             if m := RE_COIN.match(msg):
                 s.copper += sum(int(n) * COPPER[c] for n, c in RE_COINS.findall(m[1]))
         elif msg.startswith(('--You have looted', 'You looted')):
-            if m := RE_LOOT.match(msg):   # kept = in your bags: not auto-sold, stored or merged into another item
-                s.loot.append((t, m[3], m[4], int(m[2] or 1), m[1] != 'You'))
+            if m := RE_LOOT.match(msg):   # kept = you hold it: not auto-sold, or stored (also merged) in your collections
+                n, made = int(m[2] or 1), None if 'in your collections' in msg else RE_MADE.search(msg)
+                s.loot.append((t, m[3], m[4], n, m[1] != 'You' or bool(made)))
+                if made:
+                    self.bag.append((t, made[1], 'into', 1))
+                elif m[1] != 'You':
+                    self.bag.append((t, m[3], 'loot', n))
+        elif msg.startswith('You have successfully merged'):
+            if m := RE_MERGED.match(msg):
+                self.bag.append((t, m[1], 'merge', 1))
+        elif msg.startswith('You successfully destroyed'):
+            if m := RE_DESTROYED.match(msg):
+                self.bag.append((t, m[2], 'gone', int(m[1])))
         elif msg.startswith('You assume a'):
             if m := RE_STANCE.match(msg):
                 self.stance = m[1].capitalize()
@@ -280,6 +315,7 @@ class Parser:
 
     def _dmg(self, t, src, tgt, ability, n, mod):
         src, tgt = self._norm(src) if src else '', self._norm(tgt)
+        self.hit = src, tgt, ability, n
         f = self.fight
         if f is None or f.over(t):
             self._close_fight()
@@ -420,8 +456,8 @@ class Parser:
 
     def is_proc(self, name, ability):
         """A non-melee damage ability `name` never cast is a proc (weapon, buff or AA), unless it is the spell half
-        of one of your melee abilities (Reaving Strike from Reave)."""
-        return (ability not in MELEE and (name, ability) not in self.casts
+        of one of your melee abilities (Reaving Strike from Reave) or a damage shield."""
+        return (ability not in MELEE and not ability.startswith(SHIELD) and (name, ability) not in self.casts
                 and not (name == self.me and ability in self.ability_spells()))
 
     def _fr(self):
@@ -738,6 +774,16 @@ if __name__ == '__main__':
             ('--You have looted 2 Dragon Meat from Chest .--', ('2', 'Dragon Meat', 'Chest')),
             ("You looted a Sha's Rod from Reward Chest and sold it for free.", (None, "Sha's Rod", 'Reward Chest'))):
         assert RE_LOOT.match(ln).groups()[1:] == want, (ln, RE_LOOT.match(ln).groups())
+    for tail in ('', ' (Riposte)', ' (Riposte Strikethrough)'):
+        assert RE_AVOID.match('A rock golem tries to hit YOU, but misses!' + tail).groups() == ('A rock golem', 'YOU', 'misses'), tail
+    b = Parser('Hero')
+    for ln in ("--You have looted 3 Pearl from Chest .--", "You looted a Hat +1 from a rat's corpse to create a Hat +2",
+               "You looted a Cap +1 from a rat's corpse and merged it in your collections to create a Cap +2",
+               "You looted a Rag from a rat's corpse and sold it for free.",
+               'You have successfully merged two items together to create a new item: Axe +3', 'You successfully destroyed 2 Pearl.'):
+        b.feed('[Mon Dec 28 01:00:00 2026] ' + ln)
+    assert [e[1:] for e in b.bag] == [('Pearl', 'loot', 3), ('Hat +2', 'into', 1), ('Axe +3', 'merge', 1), ('Pearl', 'gone', 2)], b.bag
+    assert [x[4] for x in b.sessions[0].loot] == [True, True, False, False]
     assert [f.visit for f in s.fights] == [0, 0] and p.zone_visits() == {'The Hole': [(0, 0)]}
     assert p.classes == ['SHD', 'MNK', 'SHM'], p.classes
     m = merge(s.fights)
@@ -806,6 +852,14 @@ if __name__ == '__main__':
                                        {'Drain Spirit X': 2, 'Vampiric Embrace': 1}), rows   # 2 blade procs, 1 VE proc
     assert p.current_gem1(p.fights + [p.fight]) == 'Drain Spirit X'
     assert p.ability_spells() == {'Reaving Strike'}   # Reave's magic half: not a proc
+    q = Parser('Hero')
+    for msg in ('You slash a gnoll for 50 points of damage.',
+                'A gnoll is tormented by YOUR frost for 12 points of non-melee damage.',
+                "A gnoll is pierced by Galen's thorns for 7 points of non-melee damage.",
+                "YOU are burned by a gnoll's flames for 9 points of non-melee damage!"):
+        q.feed(f'[Mon Dec 21 10:00:00 2026] {msg}')
+    assert {(n, d, tk) for n, d, _, _, _, tk in q.fight_table(q.fight)} == {('Hero', 62, 9), ('Galen', 7, 0)}
+    assert not q.is_proc('Hero', 'Damage shield (frost)') and not q.procs(q.fight, 'Hero')
     assert not p.is_proc(p.me, 'Reaving Strike') and p.is_proc(p.me, 'Vampiric Embrace')   # overlay / Proc % column
     later = Fight(0); later.sess, later.invokes = p.fight.sess, ['Spellblade']   # no proc: gem 1 carries forward
     assert p.gems1(p.fights + [p.fight, later]) == [None, 'Drain Spirit X', 'Drain Spirit X']
@@ -826,6 +880,9 @@ if __name__ == '__main__':
     assert [f.visit for f in z.session_fights(0)] == [0, 0, 2, 2]
     assert z.zone_visits() == {'The Ruins of Sebilis': [(0, 0), (0, 2)]}
     assert z.visit_span(0, 0)[1] - z.visit_span(0, 0)[0] == 600 and len(z.visit_fights(0, 2)) == 2
+    for x in ('has been adjusted by -5', 'could not possibly get any worse', 'could not possibly get any worse', 'has been adjusted by 8'):
+        z.feed(f'[Tue Dec 15 19:31:00 2026] Your faction standing with Frogloks of Guk {x}.')
+    assert [x[1:] for x in z.factions] == [('Frogloks of Guk', -5), ('Frogloks of Guk', 'worse'), ('Frogloks of Guk', 8)]
     z.feed('[Wed Dec 16 19:00:00 2026] You slash a froglok for 10 points of damage.')   # new session, same zone
     assert z.sessions[1].visits[0][0] == 'The Ruins of Sebilis' and z.fight.visit == 0
     print('ok')

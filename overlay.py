@@ -761,6 +761,8 @@ class EpicOverlay(Overlay):
                 c.create_text(tx, y + 10, anchor='w', text=clip(r['item'], name_w), fill=color,
                               font=BOLD if r['mine'] and not r['have'] else FONT)
                 sub = f"{r['zone']}  ·  {r['how']}" if self.all_zones else r['how']
+                at = r['have'] and d.get('where', {}).get(r['key'])   # held: where it is, before how to get it
+                sub = f'{at}  ·  {sub}' if at else sub
                 c.create_text(tx, y + 24, anchor='w', text=clip(sub, name_w, 5), fill=DIM, font=SMALL)
                 y += 34
             if len(rows) > len(shown):
@@ -789,6 +791,7 @@ class QuestOverlay(Overlay):
         super().__init__(root, '', on_close)
         self.progress, self.on_change = progress, on_change
         self.exports = None                                 # quests.Exports, set by the app
+        self.where = {}    # item key -> its places, for the text under a step
         self.bag = {}                                       # quests.bags(): steps whose item is in your bags
         self.mode = self.cfg.get('mode', 'next')          # 'next' | 'full'
         self.auto = self.mode == 'next'
@@ -883,8 +886,8 @@ class QuestOverlay(Overlay):
                                 command=lambda pi=pi: (self.progress.set_part(char, name, pi), self.changed()))
             m.add_cascade(label='Test', menu=sub)
         now = self.progress.now_next(char, name)[1]
-        ways = quests.WAYS.get(name, {}).get(now[0], []) if now else []
-        for t, cmd in ways[:3]:
+        ways = [w for k in (now[0], str(now[1])) for w in quests.WAYS.get(name, {}).get(k, [])] if now else []
+        for t, cmd in ways[:4]:
             m.add_command(label=f'Copy  {cmd}' + ('' if t == 'in the step' else f'   ({t})'),
                           command=lambda cmd=cmd: self._copy_way(cmd))
         m.add_command(label='Check off the current step', command=lambda: self._mark_now(True))
@@ -953,17 +956,17 @@ class QuestOverlay(Overlay):
         return y + (4 if lines else 0)
 
     def _draw_bag(self, q, key, x, y, w):
-        """Under a step: its /way waypoints, and '🎒 In bags: ...' when you hold its item (orange when another epic
+        """Under a step: its /way waypoints, what to say, and '🎒 You have: ...' when you hold its item (orange when another epic
         needs it too)."""
         import quests
-        for t, cmd in quests.WAYS.get(q['name'], {}).get(key, [])[:2]:
-            y = self._wrap(x, y - 2, w, f'📍 {cmd}' + ('' if t == 'in the step' else f'  ·  {t}'), fill='#7fb2ff',
+        for t, cmd in quests.WAYS.get(q['name'], {}).get(key, [])[:4]:
+            y = self._wrap(x, y - 2, w, ('💬 ' if cmd.startswith('/say') else '📍 ') + cmd + ('' if t == 'in the step' else f'  ·  {t}'), fill='#7fb2ff',
                            font=SMALL) + 4
         held = self.bag.get(q['name'], {}).get(key)
         if not held:
             return y
         short = any(h < total or others for _, h, _, total, others in held)
-        return self._wrap(x, y - 2, w, '🎒 ' + quests.bag_text(held), fill='#e0a84e' if short else HEAL, font=SMALL) + 4
+        return self._wrap(x, y - 2, w, '🎒 ' + quests.bag_text(held, self.where), fill='#e0a84e' if short else HEAL, font=SMALL) + 4
 
     def _copy_way(self, cmd):
         self.top.clipboard_clear()

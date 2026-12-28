@@ -44,8 +44,152 @@ def lookup_url(site, name):
     return SITES[site] + quote_plus(re.sub(r'^an? ', '', name))
 
 
+def hp_text(s):
+    """'~1,780', or '1,050–4,300' when the kills differ a lot (mob levels, difficulties)."""
+    if not s:
+        return ''
+    if s['high'] - s['low'] > 0.25 * s['hp']:
+        return f'{s["low"]:,}–{s["high"]:,}'
+    return f'~{s["hp"]:,}'
+
+
+def stat_tiles(s):
+    """[(label, value, note)] above a mob's drops."""
+    n = s['kills']
+    dps = '< 1' if 0 < s['dps'] < 1 else f'{s["dps"]:,.0f}'
+    return [('HP', f'~{s["hp"]:,}', f'{s["low"]:,} to {s["high"]:,}' if s['high'] > s['low'] else f'from {n} kill{"s" * (n != 1)}'),
+            ('TIME TO KILL', f'{s["secs"] // 60}:{s["secs"] % 60:02d}', f'over {n} kill{"s" * (n != 1)}'),
+            ('ITS DAMAGE', dps, 'per second'),
+            ('ITS MELEE HITS', f'{s["avg"]:,.0f}' if s['top'] else '-', f'average, {s["top"]:,} at most' if s['top'] else 'none seen')]
+
+
 def plus(lo, hi):
     return '' if not hi else f'+{lo}' if lo == hi else f'+{lo} to +{hi}'
+
+
+CUES = {'attack': 'When it attacks', 'fight': 'During a fight', 'death': 'When it dies', '': 'Not known what set it off'}
+
+
+def talk_rows(talk, zone=None, find=''):
+    """The speakers of mobdb.speech() in a zone (None = anywhere) with the searched text in their name, a line or its cue."""
+    find = find.strip().lower()
+    return sorted((p for p in talk.values() if (zone is None or zone in p['zones']) and (
+        find in p['name'].lower() or any(find in x.lower() for ln in p['lines'] for x in (ln['text'], *ln['cues'])))),
+        key=lambda p: (all(ln['how'] not in ('said', 'gave') for ln in p['lines']), p['name'].lower().removeprefix('a ').removeprefix('an ')))
+
+
+class TalkPage:
+    """What NPCs said, and what set it off: speakers on the left, the picked one's lines on the right."""
+
+    def __init__(self, nb, make_tree, copy):
+        self.copy, self.talk, self.zone, self.shown, self.buttons = copy, {}, None, None, []
+        self.page = f = ttk.Frame(nb, padding=(0, 8, 0, 0))
+        nb.add(f, text='What they say')
+        bar = ttk.Frame(f)
+        bar.pack(fill='x', pady=(0, 8))
+        ttk.Label(bar, text='Search').pack(side='left', padx=(0, 6))
+        self.text, self.all = tk.StringVar(), tk.BooleanVar()
+        ttk.Entry(bar, textvariable=self.text, width=28).pack(side='left')
+        self.text.trace_add('write', lambda *_: self.fill())
+        ttk.Checkbutton(bar, text='Every zone', variable=self.all, command=self.fill).pack(side='left', padx=(12, 0))
+        self.count = ttk.Label(bar, style='Status.TLabel')
+        self.count.pack(side='right')
+        pair = ttk.PanedWindow(f, orient='horizontal')
+        pair.pack(fill='both', expand=True)
+        fr, self.who = make_tree(pair, ('Lines', 'Heard'), (50, 55), ('Who', 200))
+        pair.add(fr, weight=1)
+        self.who.tag_configure('answers', foreground='#7fb2ff')
+        self.who.bind('<<TreeviewSelect>>', lambda e: self.show())
+        side = ttk.Frame(pair, padding=(14, 0, 0, 0))
+        pair.add(side, weight=2)
+        self.title = ttk.Label(side, style='Title.TLabel')
+        self.title.pack(anchor='w')
+        self.sub = ttk.Label(side, style='Status.TLabel')
+        self.sub.pack(anchor='w', pady=(2, 8))
+        box = ttk.Frame(side)
+        box.pack(fill='both', expand=True)
+        self.t = t = tk.Text(box, wrap='word', bg='#23262e', fg='#d7dae0', relief='flat', borderwidth=0, highlightthickness=0, width=40, height=10,
+                             font=('Segoe UI', 10), padx=14, pady=8, cursor='arrow', state='disabled')
+        sb = ttk.Scrollbar(box, orient='vertical', command=t.yview)
+        t.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        t.pack(side='left', fill='both', expand=True)
+        t.tag_configure('cue', foreground='#e0a84e', spacing1=14, spacing3=4)
+        t.tag_configure('text', lmargin1=16, lmargin2=16, spacing1=4, spacing2=3)
+        t.tag_configure('dim', foreground='#8a909c')
+        t.tag_configure('hit', background='#4a4326')
+
+    def update(self, talk, zone):
+        self.talk, self.zone = talk, zone
+        self.fill(True)
+
+    def open(self, name):
+        self.all.set(True)
+        self.text.set('')
+        iid = name.lower()
+        if self.who.exists(iid):
+            self.who.selection_set(iid)
+            self.who.see(iid)
+
+    def fill(self, again=False):
+        rows = talk_rows(self.talk, None if self.all.get() else self.zone, self.text.get())
+        fill(self.who, [(p['name'].lower(), '', p['name'][0].upper() + p['name'][1:], (len(p['lines']), f'{p["n"]:,}x'),
+                         'answers' if any(ln['how'] in ('said', 'gave') for ln in p['lines']) else '') for p in rows])
+        self.count.config(text=f'{len(rows)} speaker{"s" * (len(rows) != 1)}, {sum(len(p["lines"]) for p in rows)} different lines')
+        if rows and not self.who.selection():
+            self.who.selection_set(rows[0]['name'].lower())
+        self.show(again)
+
+    def show(self, again=False):
+        p, find = self.talk.get(next(iter(self.who.selection()), None)), self.text.get().strip().lower()
+        now = p and (p['name'], p['n'], find)
+        if now == self.shown:
+            return
+        top = self.t.yview()[0] if again and self.shown and now and now[0] == self.shown[0] else 0
+        self.shown, t = now, self.t
+        self.title.config(text=p['name'][0].upper() + p['name'][1:] if p else '')
+        self.sub.config(text=', '.join(sorted(p['zones'])) + '  ·  last heard ' + datetime.fromtimestamp(p['last']).strftime('%b %d %H:%M') if p else
+                        'Nothing heard here yet. Tick Every zone, or hail someone in game.')
+        t.configure(state='normal')
+        t.delete('1.0', 'end')
+        for b in self.buttons:
+            b.destroy()
+        self.buttons = []
+        cue = None
+        for ln in p['lines'] if p else ():
+            head = ln['how'], ln['cues'][:3]
+            if head != cue:
+                cue = head
+                if ln['how'] == 'said':
+                    t.insert('end', 'You say  ', 'cue')
+                    for i, c in enumerate(ln['cues'][:3]):
+                        t.insert('end', ' or ' * bool(i), 'cue')
+                        self._button(c, 'cue')
+                    t.insert('end', '\n', 'cue')
+                else:
+                    t.insert('end', (f'You hand in {" or ".join(ln["cues"][:3])}' if ln['how'] == 'gave' else CUES[ln['how']]) + '\n', 'cue')
+            for part in re.split(r'(\[[^\]]+\])', ln['text']):
+                if part[:1] == '[':
+                    self._button(part[1:-1], 'text')
+                else:
+                    t.insert('end', part, 'text')
+            t.insert('end', f'   {ln["n"]:,}x\n' if ln['n'] > 1 else '\n', ('text', 'dim'))
+        at = '1.0'
+        while find and (at := t.search(find, at, 'end', nocase=True)):
+            t.tag_add('hit', at, f'{at}+{len(find)}c')
+            at = f'{at}+{len(find)}c'
+        t.configure(state='disabled')
+        t.yview_moveto(top)
+
+    def _button(self, phrase, tag):
+        """A button that copies the /say command for a phrase."""
+        t = self.t
+        b = ttk.Button(t, text=phrase if len(phrase) <= 60 else phrase[:57] + '...', style='Cell.TButton', takefocus=False, width=-1)
+        b.configure(command=lambda: self.copy(f'/say {phrase}', b))
+        b.bind('<MouseWheel>', lambda e: t.yview_scroll(-e.delta // 120 * 2, 'units'))
+        t.window_create('end', window=b, align='center', padx=2)
+        t.tag_add(tag, 'end-2c')
+        self.buttons.append(b)
 
 
 class DatabaseTab:
@@ -58,6 +202,8 @@ class DatabaseTab:
         self.buttons = None  # what the version buttons were drawn for
         self.icon = lambda item: ''   # these two are set by the app once the game's folder is known
         self.item_id = lambda item: None
+        self.open_item = lambda item: None   # shows it in the Items tab; set by the app
+        self.copy, self.me = lambda cmd, button: None, ''   # puts a command on the clipboard; your character's name; set by the app
         self.frame = ttk.Frame(parent)
         body = ttk.PanedWindow(self.frame, orient='horizontal')
         body.pack(fill='both', expand=True)
@@ -90,20 +236,43 @@ class DatabaseTab:
             return tv
         pair = ttk.PanedWindow(nb, orient='horizontal')   # mobs | what the picked one dropped
         nb.add(pair, text='Mobs & items')
-        fr, self.mobs = tree(pair, ('Type', 'Level', 'Kills', 'Spawns'), (60, 55, 45, 160), ('Mob', 240))
+        fr, self.mobs = tree(pair, ('Type', 'Level', 'HP', 'Kills', 'Spawns'), (55, 50, 105, 40, 130), ('Mob', 190))
         pair.add(fr, weight=1)
-        fr, self.items = tree(pair, ('Looted', 'Per kill'), (55, 60), ('Items dropped', 200))
-        pair.add(fr, weight=1)
+        side = ttk.Frame(pair, padding=(14, 8, 2, 0))
+        self.mob = ttk.Label(side, style='Title.TLabel')
+        self.mob.pack(anchor='w')
+        self.mob_sub = ttk.Label(side, style='Status.TLabel', justify='left')
+        self.mob_sub.pack(fill='x', pady=(2, 10))
+        self.tiles = ttk.Frame(side)   # HP, time to kill, damage, melee hits: two by two
+        self.tiles.pack(fill='x', pady=(0, 6))
+        self.tiles.columnconfigure((0, 1), weight=1, uniform='tile')
+        self.tile_text = []
+        for i in range(4):
+            box = ttk.Frame(self.tiles, style='Tile.TFrame', padding=(12, 8))
+            box.grid(row=i // 2, column=i % 2, sticky='nsew', padx=(0, 8) if i % 2 == 0 else 0, pady=(0, 8))
+            labels = [ttk.Label(box, style=f'Tile{x}.TLabel') for x in ('Label', 'Value', 'Sub')]
+            for x in labels:
+                x.pack(anchor='w')
+            self.tile_text.append(labels)
+        side.bind('<Configure>', lambda e: [w.config(wraplength=max(100, e.width - 24)) for w in (self.mob, self.mob_sub)])
+        fr, self.items = tree(side, ('Looted', 'Per kill'), (50, 58), ('Items dropped', 135))
+        self.items.configure(style='Roomy.Treeview')
+        fr.pack(fill='both', expand=True)
+        pair.add(side, weight=1)
         self.encs = page('Encounters', ('Clears', 'Looted', 'Upgrade'), (80, 110, 100), ('Encounter', 420))
         self.visits = page('Visits', ('Version', 'Length', 'Kills', 'Looted', 'Counted as'), (230, 70, 60, 60, 140),
                            ('Entered', 180))
+        self.talk = TalkPage(nb, make_tree, lambda cmd, button: self.copy(cmd, button))
+        self.nb = nb
         self.zones.bind('<<TreeviewSelect>>', lambda e: self.pick())
         self.mobs.bind('<<TreeviewSelect>>', lambda e: self.show_items())
         self.mobs.bind('<Button-3>', self.mob_menu)
         self.items.bind('<Button-3>', self.item_menu)
+        for tv in (self.items, self.encs):
+            tv.bind('<Double-1>', self.item_opened, add=True)
         self.encs.bind('<Button-3>', self.enc_menu)
         self.visits.bind('<Button-3>', self.visit_menu)
-        ttk.Label(right, style='Status.TLabel', text='Right-click to look up a mob or item, or to correct a mob, encounter or visit. '
+        ttk.Label(right, style='Status.TLabel', text='Double-click an item for its stats and quests. Right-click to look up or correct a row. '
                   'Only your own loot is in the log, so group drop rates read low.').pack(anchor='w', pady=(4, 0))
 
     # ---- drawing ----
@@ -119,7 +288,12 @@ class DatabaseTab:
     def redraw(self):
         with self.lock:
             zones = mobdb.zones(self.db)
+            said = mobdb.speech(self.db, self.me)
         self.versions = zones
+        self.talk.update(said, self.zone)
+        for p in said.values():   # towns: no kills, but people to talk to
+            for z in p['zones']:
+                zones.setdefault(z, {})
         fill(self.zones, [(z, '', z, [sum(n[i] for n in vs.values()) for i in (0, 1)], '')
                           for z, vs in sorted(zones.items(), key=lambda z: z[0].removeprefix('The ').lower())])
         if self.zone:   # the version shown may be gone after a correction
@@ -133,6 +307,9 @@ class DatabaseTab:
     def choose(self, zone, group, tier=None):
         """Show a zone, one version of it (mode, size), or one difficulty of that version."""
         self.zone = zone
+        self.talk.update(self.talk.talk, zone)
+        if not self.versions.get(zone):
+            self.nb.select(self.talk.page)
         tiers = sorted(k[2] for k in self.versions.get(zone, ()) if k[:2] == group)
         self.group = group if tiers else None
         self.key = (*group, tier if tier in tiers else None if len(tiers) > 1 else tiers[0]) if tiers else None
@@ -183,16 +360,16 @@ class DatabaseTab:
                              f'{sum(m["named"] for m in killed)} named  ·  {len(items)} items')
         rows = []
         for src in d['chests']:   # loot no mob can be named for
-            rows.append(('c' + src, '', src, ('',) * 4, 'target'))
+            rows.append(('c' + src, '', src, ('',) * 5, 'target'))
         for m in d['mobs']:
             if not m['kills'] and not m['drops']:
                 if not any(r[0] == 'seen' for r in rows):
-                    rows.append(('seen', '', 'Seen, not killed', ('',) * 4, 'target'))
+                    rows.append(('seen', '', 'Seen, not killed', ('',) * 5, 'target'))
                 parent = 'seen'
             else:
                 parent = ''
             rows.append(('m' + m['name'].lower(), parent, m['name'], (
-                'Named' if m['named'] else '', m['level'], m['kills'] or '', m['spawn']), 'named' if m['named'] else ''))
+                'Named' if m['named'] else '', m['level'], hp_text(m['stats']), m['kills'] or '', m['spawn']), 'named' if m['named'] else ''))
         rows.sort(key=lambda r: r[0][0] == 'c')   # chests last
         fill(self.mobs, rows)
         if not self.mobs.selection() and rows:
@@ -217,7 +394,20 @@ class DatabaseTab:
         m = next((m for m in self.data['mobs'] if 'm' + m['name'].lower() == iid), None)
         kills = m['kills'] if m else 0
         drops = m['drops'] if m else self.data['chests'].get(iid[1:], [])
-        self.items.heading('#0', text=f'Items dropped by {self.mobs.item(iid, "text")}' if iid else 'Items dropped')
+        self.mob.config(text=(m['name'][0].upper() + m['name'][1:]) if m else self.mobs.item(iid, 'text') if iid else '')
+        s = kills and m['stats']
+        about = [f'Level {m["level"]}' if m['level'] else '', 'Named' if m['named'] else '',
+                 f'{kills:,} kill{"s" * (kills != 1)}' if kills else 'Not killed yet'] if m else []
+        self.mob_sub.config(text='  ·  '.join(x for x in about if x) + (
+            '\nNo HP yet: needs a kill with no second mob of the same name in the fight.' if kills and not s else ''))
+        if s:
+            for labels, texts in zip(self.tile_text, stat_tiles(s)):
+                for w, text in zip(labels, texts):
+                    w.config(text=text)
+            self.tiles.pack(fill='x', pady=(0, 6), after=self.mob_sub)
+        else:
+            self.tiles.pack_forget()
+        self.items.heading('#0', text='Items dropped')
         fill(self.items, [(name, '', name, (times, f'{100 * times / kills:.0f}%' if kills else ''), 'item')
                           for name, times, qty, lo, hi in drops]
              or [('none', '', 'Nothing looted by you yet', ('',) * 2, 'target')], self.icon)
@@ -243,7 +433,13 @@ class DatabaseTab:
         for site in SITES:
             menu.add_command(label=f'Look up on {site}', command=lambda site=site: webbrowser.open(lookup_url(site, name)))
 
+    def item_opened(self, e):
+        iid = e.widget.identify_row(e.y)
+        if iid and e.widget.tag_has('item', iid):
+            self.open_item(e.widget.item(iid, 'text').strip())
+
     def _item_links(self, menu, name):
+        menu.add_command(label='Show in the Items tab', command=lambda: self.open_item(name))
         self._links(menu, name)
         n = self.item_id(name)
         if n and n < LEGENDS_IDS:
@@ -259,6 +455,8 @@ class DatabaseTab:
         def build(iid, menu):
             m = next((m for m in self.data['mobs'] if 'm' + m['name'].lower() == iid), None)
             if m:
+                if m['name'].lower() in self.talk.talk:
+                    menu.add_command(label='What it says', command=lambda: (self.nb.select(self.talk.page), self.talk.open(m['name'])))
                 self._links(menu, m['name'])
                 menu.add_separator()
                 menu.add_command(label='Mark as not named' if m['named'] else 'Mark as named',

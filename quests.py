@@ -58,14 +58,20 @@ def achievement_names(q):
 
 class Exports:
     """The game's achievement and faction exports (/outputfile achievements, /outputfile faction); reread on change.
-    achievements: name -> (complete, [objective texts]); factions: name -> standing value."""
+    achievements: name -> (complete, [objective texts]); factions: name -> standing value in the export;
+    live: the same with the log's changes since, set by the app."""
 
     def __init__(self, game_dir, name_server):
         self.ach_path = os.path.join(game_dir, f'{name_server}-Achievements.txt')
         self.fac_glob = os.path.join(game_dir, f'{name_server}-*-Factions.txt')   # one per class played
-        self.achievements, self.factions = {}, {}
+        self.achievements, self.factions, self.live = {}, {}, {}
         self.ach_mtime = self.fac_mtime = None
         self._fac_file = None
+
+    @property
+    def stamp(self):
+        """Changes when something a quest shows may have changed."""
+        return self.ach_mtime, self.fac_mtime, tuple(self.live.get(n) for fs in FACTIONS.values() for n, *_ in fs)
 
     def refresh(self):
         self._read_achievements()
@@ -124,14 +130,14 @@ class Exports:
         ach = [(n, done, objs[0] if objs else '') for n, done, objs in ach]
         fac = []
         for name, need, why in FACTIONS.get(q['name'], []):
-            v = self.factions.get(name)
+            v = self.live.get(name)
             ok = None if v is None else v >= (MAX if need == 'Max' else CON_MIN[need])
             fac.append((name, need, v, ok, why))
         return {'achievements': ach, 'factions': fac, 'achieved': any(done for _, done, _ in ach)}
 
 
 def faction_text(name, need, v, ok):
-    have = 'not in export' if v is None else ('max' if v >= MAX else f'{v:+d} {con(v)}')
+    have = 'unknown' if v is None else ('max' if v >= MAX else f'{v:+d} {con(v)}')
     return f'{name}: {have}  -  need {need.lower()}'
 
 
@@ -205,18 +211,21 @@ def bags(counts, names):
             for qn, st in per.items() if st}
 
 
-def bag_text(items):
-    """'in bags: Chunk of Tundra · also for Ranger Epic (1/2)' for one step."""
+def bag_text(items, where=None):
+    """'You have: Chunk of Tundra [Bank 2]  ·  also Ranger  (1/2 held)' for one step; where: item key -> its places."""
+    from epic import item_key, where_text
     out = []
     for name, held, this, total, others in items:
         t = name + (f' ×{held}' if held > 1 else '')
+        at = where_text((where or {}).get(item_key(name)))
+        t += f'  [{at}]' if at else ''
         if others:
             t += '  ·  also ' + ', '.join(o.replace(' Epic', '') + (f' ×{n}' if n > 1 else '') for o, n in others)
             t += f'  ({min(held, total)}/{total} held)'
         elif this > 1:
             t += f'  ({min(held, this)}/{this})'
         out.append(t)
-    return 'In bags: ' + ';  '.join(out)
+    return 'You have: ' + ';  '.join(out)
 
 
 def bag_short(items):
@@ -228,6 +237,16 @@ INLINE = re.compile(r'\(\s*([+-]?\d+)\s*,\s*([+-]?\d+)(?:\s*,\s*[+-]?\d+)?\s*(?:
 
 def way(a, b):
     return f'/way {a}, {b}'
+
+
+SAY = re.compile(r'\b(?:say|saying|ask|asks|tell)\b(.*)', re.I)
+QUOTED = re.compile(r'''["\u201c]([^"\u201d]+)["\u201d]|(?<!\w)'([^"]+?)'(?!\w)''')   # "what beast" or 'What prophecy?'
+
+
+def step_says(text):
+    """['/say what beast', ...]: what a step tells you to say, in quotes on the wiki."""
+    m = SAY.search(text)
+    return [catalog.say((a or b).strip(' ,')) for a, b in QUOTED.findall(m[1])] if m else []
 
 
 def _srcs(key):
@@ -267,6 +286,10 @@ def _step_ways():
                 out.setdefault(q['name'], {})[key] = list(dict.fromkeys(w))
             for k, n in got.get(key, {}).items():
                 need.setdefault(q['name'], {})[k] = need.setdefault(q['name'], {}).get(k, 0) + n
+    for q in BY_NAME.values():   # a part's title has the phrase of a Plane of Sky test: under the part's own key
+        for key, text in [(k, t) for k, _, t, _ in steps(q)] + [(str(pi), p['title'] or '') for pi, p in enumerate(q['parts'])]:
+            if said := step_says(text):
+                out.setdefault(q['name'], {}).setdefault(key, []).extend(('in the step', c) for c in said)
     return out, need, items
 
 
@@ -483,7 +506,19 @@ class StepList:
             (self.on_part(self.part) if kind == 'p' else self.on_toggle(v))
         return 'break'   # no text selection / cursor
 
-    def fill(self, q, done, now, part, bag, ways, items):
+    def _copies(self, ways, tags):
+        """A copy button per /way or /say, at the end of the line being written."""
+        t = self.t
+        for _, cmd in ways:
+            btn = ttk.Button(t, text=f'{COPY}  {cmd.removeprefix("/say ")}', style='Cell.TButton', takefocus=False)
+            btn.configure(command=lambda cmd=cmd, btn=btn: self.on_copy(cmd, btn))
+            t.insert('end', ' ', tags)
+            t.window_create('end', window=btn, align='center', padx=2)
+            for tag in tags:                 # keeps the step's indent when the button wraps
+                t.tag_add(tag, 'end-2c')
+            self.buttons.append(btn)
+
+    def fill(self, q, done, now, part, bag, ways, items, where):
         """now: key of the step to do now; part: chosen part of a free-order quest; bag / ways / items (item names
         the step hands you, shown as icons): per step key."""
         t = self.t
@@ -498,7 +533,9 @@ class StepList:
         for pi, p in enumerate(q['parts']):
             n = sum(f'{pi}.{si}' in done for si in range(len(p['steps'])))
             mark = '▶ ' if q['free'] and pi == part else ''
-            t.insert('end', f'{mark}{p["title"] or q["name"]}   ({n}/{len(p["steps"])})\n', ('part', f'p:{pi}'))
+            t.insert('end', f'{mark}{p["title"] or q["name"]}   ({n}/{len(p["steps"])})', ('part', f'p:{pi}'))
+            self._copies(ways.get(str(pi), []), ('part',))
+            t.insert('end', '\n', ('part', f'p:{pi}'))
             for si, (text, depth) in enumerate(p['steps']):
                 key = f'{pi}.{si}'
                 d = min(depth, 4)
@@ -512,19 +549,12 @@ class StepList:
                         for tag in tags:
                             t.tag_add(tag, 'end-2c')
                 t.insert('end', ' ' + text, tags)
-                for _, cmd in ways.get(key, [])[:3]:
-                    btn = ttk.Button(t, text=f'{COPY}  {cmd}', style='Cell.TButton', takefocus=False)
-                    btn.configure(command=lambda cmd=cmd, btn=btn: self.on_copy(cmd, btn))
-                    t.insert('end', ' ', tags)
-                    t.window_create('end', window=btn, align='center', padx=2)
-                    for tag in tags:                 # keeps the step's indent when the button wraps
-                        t.tag_add(tag, 'end-2c')
-                    self.buttons.append(btn)
+                self._copies(ways.get(key, [])[:4], tags)
                 t.insert('end', '\n', tags)   # tagging the newline carries the 'now' highlight to the edge
                 held = bag.get(key)
                 if held:
                     short = any(h < total or others for _, h, _, total, others in held)
-                    t.insert('end', '🎒 ' + bag_text(held) + '\n', (f'b{d}', f'k:{key}', 'short' if short else 'held'))
+                    t.insert('end', '🎒 ' + bag_text(held, where) + '\n', (f'b{d}', f'k:{key}', 'short' if short else 'held'))
         t.configure(state='disabled')
         t.yview(top)
 
@@ -537,12 +567,14 @@ class QuestTab:
         self.progress, self.on_change = progress, on_change
         self.char, self.classes = '', []
         self.exports = None   # set by the app once a log is open
+        self.where = {}   # item key -> {(place, spot): how many}
         self.bag, self.counts = {}, {}   # bags() output and item key -> how many held, from the inventory export
         self.want = 0         # page of the right side last clicked: kept from quest to quest where there is one
         self.frame = f = ttk.Frame(parent_nb)
         self.nb = ttk.Notebook(f)   # All quests | Items you hold
         self.nb.pack(fill='both', expand=True)
         self.catalog = c = catalog.CatalogPages(self.nb, make_tree, self.status, self.show)
+        c.copy = self.copy_way
         self.reqs, self.pages = c.reqs, c.pages
         self.track_btn = ttk.Button(c.btns, text='Track in overlay', command=self.track)
         self.reset_btn = ttk.Button(c.btns, text='Reset progress', command=self.reset)
@@ -567,9 +599,10 @@ class QuestTab:
                               'Orange = another epic needs it too, so keep enough for both. '
                               'The waypoint buttons copy a /way to paste in game.',
                   style='Status.TLabel', wraplength=700, justify='left').pack(anchor='w', pady=(6, 4))
-        self.items = ttk.Treeview(items, columns=('held', 'zone', 'how', 'way', 'also'), selectmode='browse')
-        for col, text, w, anchor in (('#0', 'Item', 190, 'w'), ('held', 'Held', 50, 'center'), ('zone', 'Zone', 120, 'w'),
-                                     ('how', 'How to get it', 170, 'w'), ('way', 'Waypoint', 160, 'w'),
+        self.items = ttk.Treeview(items, columns=('held', 'where', 'zone', 'how', 'way', 'also'), selectmode='browse')
+        for col, text, w, anchor in (('#0', 'Item', 175, 'w'), ('held', 'Held', 45, 'center'), ('where', 'Where it is', 90, 'w'),
+                                     ('zone', 'Zone', 110, 'w'),
+                                     ('how', 'How to get it', 115, 'w'), ('way', 'Waypoint', 145, 'w'),
                                      ('also', 'Also needed for', 110, 'w')):
             self.items.heading(col, text=text, anchor=anchor)
             self.items.column(col, width=w, minwidth=w * 3 // 4, anchor=anchor, stretch=col in ('#0', 'how'))
@@ -598,13 +631,13 @@ class QuestTab:
                       'achieved': bool(self.exports) and self.exports.requirements(q)['achieved'],
                       'tracked': q['name'] == self.progress.active(self.char, self.classes)}
 
-    def set_char(self, char, classes, exports=None, bag=None, counts=None, bag_stamp=None):
-        stamp = (exports and (exports.ach_mtime, exports.fac_mtime), bag_stamp)
+    def set_char(self, char, classes, exports=None, bag=None, counts=None, bag_stamp=None, where=None):
+        stamp = (exports and exports.stamp, bag_stamp)
         if (char, classes, stamp) != (self.char, self.classes, getattr(self, '_stamp', None)):
-            self.bag, self.counts = bag or {}, counts or {}
+            self.bag, self.counts, self.where = bag or {}, counts or {}, where or {}
             first = (char, classes) != (self.char, self.classes)
             self.char, self.classes, self.exports, self._stamp = char, classes, exports, stamp
-            self.catalog.update(classes, self.counts)
+            self.catalog.update(classes, self.counts, self.where)
             title = next((t for t in catalog.BY_TITLE if TITLES.get(t, t) == self.progress.active(char, classes)), None)
             if first and self.catalog.quests.exists(title):
                 self.catalog.quests.selection_set(title)
@@ -641,7 +674,7 @@ class QuestTab:
                                   'and the one after it.')
         self.show_reqs(q)
         self.steps.fill(q, done, now and now[0], part, self.bag.get(q['name'], {}), WAYS.get(q['name'], {}),
-                        STEP_ITEMS.get(q['name'], {}))
+                        STEP_ITEMS.get(q['name'], {}), self.where)
         self.show_items(q)
         self.track_btn.config(text='Tracked in overlay' if q['name'] == self.progress.active(self.char, self.classes)
                               else 'Track in overlay')
@@ -669,6 +702,7 @@ class QuestTab:
 
     def show_items(self, q):
         self.items.delete(*self.items.get_children())
+        from epic import where_text
         rows = item_rows(q, self.counts)
         if not rows:
             self.item_btns.later()
@@ -682,7 +716,7 @@ class QuestTab:
             ways = [c for _, c in item_ways(r['key']) if c]
             self.items.insert('', 'end', iid=r['key'], tags=tag, text=('✓  ' if held >= need else '○  ') + r['item'],
                               image=self.icon(r['item']),
-                              values=(f'{held}/{total if others else need}', item_zone(r), r['how'],
+                              values=(f'{held}/{total if others else need}', where_text(self.where.get(r['key'])), item_zone(r), r['how'],
                                       ways[0] + (f'  (+{len(ways) - 1} more)' if len(ways) > 1 else '') if ways else '', also))
         self.pages.tab(2, text=f'Epic items  {have}/{len(rows)}')
         self.item_btns.later()
@@ -717,7 +751,7 @@ class QuestTab:
         return ways[0] if ways else None
 
     def copy_way(self, cmd, button=None):
-        """Put a /way command on the clipboard, to paste into the game's chat; the button shows 'Copied' a moment."""
+        """Put a /way or /say command on the clipboard, to paste into the game's chat; the button shows 'Copied' a moment."""
         if not cmd:
             return
         self.frame.clipboard_clear()
@@ -781,6 +815,8 @@ if __name__ == '__main__':   # self-test on a throwaway character
     assert b['Druid Epic']['1.1'] == [('Chilled Tundra Root', 1, 1, 2, [('Ranger Epic', 1)])], b['Druid Epic']
     assert b['Cleric Epic']['2.2'][0][2] == 4                  # 'get 4 Pearlescent Fragments'
     assert 'Enchanter Epic' not in b                           # 'to get the Enchanted Diamond' is not a Diamond
+    assert bag_text([('Diamond', 5, 1, 1, [])], {'diamond': {('Bank', 'Bank 2'): 5}}) == 'You have: Diamond ×5  [Bank 2]'
+    assert bag_text([('Diamond', 1, 1, 1, [])]) == 'You have: Diamond'
     pr.mark_held('x', b)
     assert '2.2' not in pr.done('x', 'Cleric Epic') and '1.1' in pr.done('x', 'Druid Epic')   # 1 of 4 is not enough
     pr.toggle('x', 'Druid Epic', '1.1')
@@ -790,6 +826,9 @@ if __name__ == '__main__':   # self-test on a throwaway character
     assert w['Diamond'][1:3] == (1, 2) and len(w) == len({x[0]['key'] for x in w.values()})
     d = {r[0]['item']: r for r in item_rows(BY_NAME['Druid Epic'], {})}
     assert ('Ranger', 1) in d['Pulsing Green Stone'][3]        # the Ranger walkthrough needs it too
+    assert step_says('Hail X and say \'I have the will\' and \'What prophecy?\' to get a Seal') == ['/say I have the will', '/say What prophecy?']
+    assert step_says('Tell her "Do you have Jark\'s Dinner?" Receive') == ["/say Do you have Jark's Dinner?"] and not step_says("Kill 'em")
+    assert ('in the step', '/say strength') in WAYS['Monk Plane of Sky Tests']['0']
     assert WAYS['Druid Epic']['0.6'] == [('in the step', '/way -2300, -930')]
     p = {r[0]['item']: item_zone(r[0]) for r in item_rows(BY_NAME['Paladin Epic'], {})}
     assert p['SoulFire'] == p['Fiery Avenger'] == 'N/A' and p['Mark of Atonement'] == 'Plane of Hate'
