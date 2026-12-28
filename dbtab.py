@@ -63,6 +63,11 @@ def stat_tiles(s):
             ('ITS MELEE HITS', f'{s["avg"]:,.0f}' if s['top'] else '-', f'average, {s["top"]:,} at most' if s['top'] else 'none seen')]
 
 
+def resist_rows(rows):
+    """mobdb.resists() of one mob -> [(spell, (type, resisted))]."""
+    return [(s, (school.title(), f'{100 * n / tries:.0f}% of {tries:,}' if tries else f'{n:,}x')) for s, school, n, tries in rows]
+
+
 def plus(lo, hi):
     return '' if not hi else f'+{lo}' if lo == hi else f'+{lo} to +{hi}'
 
@@ -258,6 +263,8 @@ class DatabaseTab:
         fr, self.items = tree(side, ('Looted', 'Per kill'), (50, 58), ('Items dropped', 135))
         self.items.configure(style='Roomy.Treeview')
         fr.pack(fill='both', expand=True)
+        self.res_box, self.resists = tree(side, ('Type', 'Resisted'), (62, 84), ('Your spells it resists', 120))
+        self.resists.configure(height=5)
         pair.add(side, weight=1)
         self.encs = page('Encounters', ('Clears', 'Looted', 'Upgrade'), (80, 110, 100), ('Encounter', 420))
         self.visits = page('Visits', ('Version', 'Length', 'Kills', 'Looted', 'Counted as'), (230, 70, 60, 60, 140),
@@ -408,6 +415,10 @@ class DatabaseTab:
         else:
             self.tiles.pack_forget()
         self.items.heading('#0', text='Items dropped')
+        self.res_box.pack_forget()
+        if held := resist_rows(m['resists'] if m else ()):
+            fill(self.resists, [(spell, '', spell, values, '') for spell, values in held])
+            self.res_box.pack(fill='x', pady=(8, 0), side='bottom', before=self.items.master)
         fill(self.items, [(name, '', name, (times, f'{100 * times / kills:.0f}%' if kills else ''), 'item')
                           for name, times, qty, lo, hi in drops]
              or [('none', '', 'Nothing looted by you yet', ('',) * 2, 'target')], self.icon)

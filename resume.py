@@ -14,7 +14,7 @@ DIR = os.path.join(os.environ.get('LOCALAPPDATA', os.path.expanduser('~')), 'EQ 
 EVERY = 4 << 20   # bytes of new log before it is saved again
 QUIET = 2         # seconds without a line: whatever comes next then has a later time than all that was read
 SAMPLE = 1 << 16
-TABLES = ('kills', 'loot', 'cons', 'stats', 'factions', 'speech')
+TABLES = ('kills', 'loot', 'cons', 'stats', 'factions', 'speech', 'resists')
 
 
 def _code():
@@ -102,7 +102,7 @@ if __name__ == '__main__':
             text += ['a rat scowls at you, ready to attack. (Lvl: 3)', f'You slash a rat for {10 + i} points of damage.', 'a rat bites YOU for 3 points of damage.',
                      'Your faction standing with Rats has been adjusted by -5.', 'You have slain a rat!',
                      "--You have looted a Rat Ear from a rat's corpse.--", "You say, 'Hail, Elder Fay'", "Elder Fay says, 'Well met, Hero.'",
-                     "a big rat says, 'I will bite you!'", 'You slash a big rat for 5 points of damage.', 'You have entered Rat Hole.' if i % 2 else
+                     "a big rat says, 'I will bite you!'", 'You slash a big rat for 5 points of damage.', 'A big rat resisted your Zap II!', 'You hit a big rat for 9 points of fire damage by Zap II.', 'You have entered Rat Hole.' if i % 2 else
                      'You have entered Rat Hill.', 'Your faction standing with Rats has been adjusted by -7.', 'You have slain a big rat!']
         lines = [clock(i) + x for i, x in enumerate(text)]
 

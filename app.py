@@ -43,7 +43,7 @@ FONT = 'Segoe UI'
 # dashboard tiles: key -> label. Right-click the tile row to pick which ones show.
 TILES = {
     'duration': 'Combat time', 'damage': 'Damage', 'dps': 'Group DPS', 'my_dps': 'Your DPS',
-    'healing': 'Healing', 'hps': 'Group HPS', 'taken': 'Taken', 'avoid': 'Avoidance', 'top_hit': 'Top hit',
+    'healing': 'Healing', 'overheal': 'Your overheal', 'hps': 'Group HPS', 'taken': 'Taken', 'avoid': 'Avoidance', 'top_hit': 'Top hit',
     'mobs': 'Mobs', 'xp': 'Experience', 'xp_hr': 'XP / hour', 'aa': 'AA points', 'plat': 'Platinum',
 }
 DEFAULT_TILES = ['duration', 'damage', 'dps', 'my_dps', 'healing', 'taken', 'avoid', 'top_hit', 'mobs', 'xp_hr']
@@ -56,7 +56,7 @@ def zone_base(zone):
     """Instance names -> their base zone: 'Kedge Keep - Solo 1 (Awakened)', 'The Ruins of Sebilis 4 (Refined)'."""
     return re.sub(r'( - .*|( \d+)? \([^)]*\))$', '', zone)
 TAKEN_COLS = ('Damage', '%', 'Hits', 'Max', 'Avg', 'Avoided', 'Avoid %')
-HEAL_COLS = ('Healing', '%', 'Casts', 'Avg')
+HEAL_COLS = ('Healing', '%', 'Casts', 'Avg', 'Over %')
 SETUP_COLS = ('Fights', 'Combat time', 'Damage', 'DPS', 'Taken / s', 'Avoid %', 'Melee hits', 'Procs', 'Spellblade %',
               'Weapon procs %')
 
@@ -295,7 +295,7 @@ class PlayerReview:
         box = ttk.Frame(panes, padding=(0, 6, 6, 0))
         panes.add(box, weight=1)
         self._head(box, head)
-        fr, tv = make_tree(box, HEAL_COLS, (85, 45, 55, 60), (first, 220))
+        fr, tv = make_tree(box, HEAL_COLS, (72, 36, 50, 50, 54), (first, 150))
         fr.pack(fill='both', expand=True)
         return tv
 
@@ -394,17 +394,18 @@ class PlayerReview:
         tv.yview_moveto(top)
 
     def _fill_heal(self, tv, rows, icon_col):
-        """rows: [(name, total, casts, [(sub, total, casts)])]; icon_col 0 = spells on top, 1 = spells below."""
+        """rows: [(name, total, casts, overheal, [(sub, total, casts, overheal)])]; icon_col 0 = spells on top, 1 = spells below."""
         total = sum(r[1] for r in rows) or 1
         tv.delete(*tv.get_children())
-        for name, amount, casts, subs in rows:
+        pct = lambda amount, over: f'{100 * over / (amount + over):.0f}' if over else ''
+        for name, amount, casts, over, subs in rows:
             iid = tv.insert('', 'end', text=' ' + name, tags=('actor',), open=len(rows) <= 3,
                             image=self.icon(name) if icon_col == 0 else '', values=(
-                                f'{amount:,}', f'{100 * amount / total:.0f}', f'{casts:,}', f'{amount / casts:,.0f}'))
-            for sub, s_amount, s_casts in subs:
+                                f'{amount:,}', f'{100 * amount / total:.0f}', f'{casts:,}', f'{amount / casts:,.0f}', pct(amount, over)))
+            for sub, s_amount, s_casts, s_over in subs:
                 tv.insert(iid, 'end', text='   ' + sub, image=self.icon(sub) if icon_col == 1 else '', tags=('heal',),
                           values=(f'{s_amount:,}', f'{100 * s_amount / amount:.0f}' if amount else '', f'{s_casts:,}',
-                                  f'{s_amount / s_casts:,.0f}'))
+                                  f'{s_amount / s_casts:,.0f}', pct(s_amount, s_over)))
         if not rows:
             tv.insert('', 'end', text='No healing here.', tags=('target',))
 
@@ -1120,6 +1121,7 @@ class App:
         taken = sum(r[5] for r in rows)
         top = p.top_hit(f)
         played_s = sum(b - a for a, b in spans)
+        over = p.overheal(f, p.me)
         hours = played_s / 3600
         points = p.aa_in(spans)
         aa_hr = aas.rate(points, played_s)
@@ -1210,6 +1212,7 @@ class App:
             'dps': (f'{dmg / dur:,.0f}', 'whole group'),
             'my_dps': (f'{me[2]:,.0f}' if me else '0', f'{me[3]:.0f}% of group' if me else ''),
             'healing': (short(heal), f'you {short(mine)}'),
+            'overheal': ('—' if over is None else f'{over:.0f}%', 'over full health'),
             'hps': (f'{heal / dur:,.0f}', f'you {mine / dur:,.0f}'),
             'taken': (short(taken), f'you {short(me[5]) if me else 0}'),
             'top_hit': (f'{top[0]:,}' if top else '—', f'{top[1]} · {top[2]}' if top else ''),
@@ -1409,6 +1412,7 @@ class App:
         heal_done, heal_got = p.healing_detail(f, player)
         # the game credits your lifetaps / drains to the mob they hit ('a revenant healed you ... by Leech Touch')
         heal_got = [(n if p.is_friendly(n) else f'{n}  (your lifetap / drain on it)', *rest) for n, *rest in heal_got]
+        over = p.overheal(f, player)
         inc, out = p.avoidance(f, player), p.avoidance(f, player, False)
         taken = p.damage_taken(f, player)
         n_fights = len(fights) if not mob else sum(1 for x in fights if any(mob in k[:2] for k in x.edges))
@@ -1422,7 +1426,7 @@ class App:
             'share': (f'{r[3]:.0f}%', 'of group damage' + (' on this mob' if mob else '')),
             'top': (f'{top[0]:,}' if top else '—', top[1] if top else ''),
             'heal': (short(r[4]), f'{r[4] / dur:,.0f} hps · got {short(sum(x[1] for x in heal_got))}'
-                     + (' · whole fights' if mob else '')),
+                     + (f' · {over:.0f}% overheal' if over else '') + (' · whole fights' if mob else '')),
             'taken': (short(r[5]), f'from {plural(len(taken), "mob")}'),
             'tps': (f'{r[5] / dur:,.0f}', 'damage taken per second'),
             'avoid': (avoid[0], f'{inc["swings"]:,} swings at {player}' if inc['swings'] else avoid[1]),
@@ -1451,7 +1455,7 @@ class App:
             'skills': sorted(((a[0], a[1]) for a in p.fight_abilities(f, p.me)
                               if a[1] and not a[0].startswith('Heal: ')), key=lambda x: -x[1]),
             'top_mob': p.top_hit(f, f.target), 'top_fight': p.top_hit(f), 'top_session': p.top_hit(sm),
-            'heal': (mine, heal, heal / dur),
+            'heal': (mine, heal, heal / dur), 'over': p.overheal(f, p.me),
             'procs': p.procs(f, p.me),
             'xp': (f.xp, s.xp, s.xp / hours if hours >= 0.1 else None),
             'defense': p.avoidance(f, p.me),

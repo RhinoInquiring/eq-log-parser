@@ -61,6 +61,10 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   click-through and which cards to show. Drag to move, corner to resize.
   **Overlays → Customize DPS meter…** picks the sections, their order, a vertical or horizontal layout,
   and whether cards sit across in a row or down as a list.
+- **Overheal**: Player review → Healing shows how much of each heal went over full health. Right-click the dashboard tiles to add
+  "Your overheal". Lifetaps count too, so it is not all wasted mana.
+- **Mob resists**: Database tab, under a mob's drops: how often it resisted each of your spells and their damage type. The log has no line
+  for a slow or debuff that lands, so those show only how often they were resisted. Spells nothing ever resisted are left out.
 - **AAs tab**: unspent points, AAs per hour for every session, and what you bought. Type `/alternateadv list` in game once
   to also see every ability with its text, the ones that have a next rank and what it costs. The game prints no rank numbers, and lists
   a maxed ability just like one you never bought, so a rank shows only when you bought it with the log on. At the level cap the

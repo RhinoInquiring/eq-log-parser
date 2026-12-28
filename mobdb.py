@@ -35,6 +35,8 @@ RE_ACTING = re.compile(r'(?: [a-z]+ly)? [a-z]+s(?: \w+)* and$')   # 'Abe suddenl
 ANSWER = 3          # s within which an NPC answers what you said or gave it
 AGGRO = 10          # s from its threat to the first blow
 HOWS = ('said', 'gave', 'attack', 'fight', 'death', '')   # what set a line off; '' = not known
+RE_RESIST = re.compile(r'^(.+) resisted your (.+)!$')
+RE_LANDED = re.compile(r'^You hit (.+?) for \d+ points? of (\w+) damage by (.+?)\.(?: \(.+\))?$')
 RE_PLUS = re.compile(r' \+(\d+)$')
 
 SCHEMA = """
@@ -48,6 +50,7 @@ CREATE TABLE IF NOT EXISTS stats (visit INTEGER, t REAL, mob TEXT, hp INTEGER, s
     top INTEGER, dmg INTEGER);
 CREATE TABLE IF NOT EXISTS factions (visit INTEGER, t REAL, faction TEXT, src TEXT, trade INTEGER, up INTEGER, n INTEGER);
 CREATE TABLE IF NOT EXISTS speech (visit INTEGER, t REAL, npc TEXT, how TEXT, cue TEXT, text TEXT);
+CREATE TABLE IF NOT EXISTS resists (visit INTEGER, t REAL, mob TEXT, spell TEXT, school TEXT, resisted INTEGER);
 CREATE TABLE IF NOT EXISTS players (name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS resume (char TEXT PRIMARY KEY, token TEXT);
 CREATE TABLE IF NOT EXISTS labels (mob TEXT PRIMARY KEY, named INTEGER);
@@ -58,6 +61,7 @@ CREATE INDEX IF NOT EXISTS cons_v ON cons (visit);
 CREATE INDEX IF NOT EXISTS stats_v ON stats (visit);
 CREATE INDEX IF NOT EXISTS factions_v ON factions (visit);
 CREATE INDEX IF NOT EXISTS speech_v ON speech (visit);
+CREATE INDEX IF NOT EXISTS resists_v ON resists (visit);
 """
 
 
@@ -134,6 +138,10 @@ class Recorder:
             self._standing(clean(m[1]), 1)
         elif self.parser.hit:
             self._hit(t, *self.parser.hit)
+            if msg.startswith('You hit ') and (m := RE_LANDED.match(msg)):
+                self._cast(t, m[1], m[3], m[2], 0)
+        elif ' resisted your ' in msg and (m := RE_RESIST.match(msg)):
+            self._cast(t, m[1], m[2], '', 1)
         elif ' slain ' in msg:
             m = RE_YOU_SLEW.match(msg)
             if dead := m or RE_SLAIN_BY.match(msg):
@@ -154,6 +162,10 @@ class Recorder:
             self._flag('crawl')
         elif msg.startswith('You gain party experience'):
             self._flag('party')
+
+    def _cast(self, t, mob, spell, school, resisted):
+        """A spell of yours that hit or was resisted. No redraw for these: the kill that follows does it."""
+        self.db.execute('INSERT INTO resists VALUES (?,?,?,?,?,?)', (self.visit, t, clean(mob).lower(), spell, school, resisted))
 
     def _enter(self, t, zone):
         base, size, tier = version(zone)
@@ -179,7 +191,7 @@ class Recorder:
                    'size=excluded.size, tier=excluded.tier, instance=excluded.instance, crawl=0, party=0',
                    (self.char, t, t, zone, base, size, tier, inst))
         self.visit = db.execute('SELECT id FROM visits WHERE char=? AND start=?', (self.char, t)).fetchone()[0]
-        for table in ('kills', 'loot', 'cons', 'stats', 'factions', 'speech'):
+        for table in ('kills', 'loot', 'cons', 'stats', 'factions', 'speech', 'resists'):
             db.execute(f'DELETE FROM {table} WHERE visit=?', (self.visit,))
         if special:
             self.runs[zone] = [self.visit, t]
@@ -437,6 +449,21 @@ def mob_stats(rows):
             'avg': sum(r[3] for r in rows) / hits if hits else 0, 'dps': dmg / secs}
 
 
+def resists(db, ids, base):
+    """{lower-case mob: [(spell, damage type or '', times resisted, tries or None)]} in these visits of a zone, most resisted first.
+    Spells nothing ever resisted are left out. One that does no direct damage leaves no line when it lands: no tries."""
+    school = {s: x for s, x, n in db.execute('SELECT spell, MAX(school), SUM(resisted) FROM resists GROUP BY spell') if n}
+    sums = {}
+    for v, mob, spell, n, tries in db.execute('SELECT visit, mob, spell, SUM(resisted), COUNT(*) FROM resists WHERE visit IN '
+                                              '(SELECT id FROM visits WHERE base=?) GROUP BY visit, mob, spell', (base,)):
+        if v in ids and spell in school:
+            r = sums.setdefault(mob, {}).setdefault(spell, [0, 0])
+            r[0] += n
+            r[1] += tries
+    return {mob: sorted(((s, school[s], n, tries if school[s] else None) for s, (n, tries) in d.items()),
+                        key=lambda r: (-r[2], -(r[3] or 0), r[0])) for mob, d in sums.items()}
+
+
 def spawn_label(seen, vs, named, crawl):
     """How sure we can be that a mob is always there: seen = the visits it was killed or conned in, of vs."""
     n, total = len(seen), len(vs)
@@ -471,6 +498,8 @@ def view(db, base, key=None):
                                    '(SELECT id FROM visits WHERE base=?)', (base,)):
         if v in ids:
             stats.setdefault(mob, []).append(row)
+
+    held = resists(db, ids, base)
 
     def mob_row(name):
         m = mobs.setdefault(name.lower(), {'name': name, 'kills': 0, 'loot': [], 'seen': []})
@@ -511,7 +540,7 @@ def view(db, base, key=None):
                      'level': f'{min(lv)}–{max(lv)}' if len(lv) > 1 else str(*lv),
                      # over every version at once a count says nothing: each has its own mobs
                      'spawn': spawn_label(seen, counted, k in named, crawl) if key and counted and m['kills'] else '',
-                     'stats': mob_stats(stats.get(k)), 'drops': drops(m['loot'])})
+                     'stats': mob_stats(stats.get(k)), 'resists': held.get(k, []), 'drops': drops(m['loot'])})
     rows.sort(key=lambda r: (not r['kills'], not r['named'], -r['kills'], r['name'].lower()))
     return {'visits': vs, 'mobs': rows,
             'encounters': [{**e, 'loot': sorted(([d[0], len(d[1]), *d[2:]] for d in e['loot'].values()),
@@ -666,6 +695,15 @@ if __name__ == '__main__':
             p.feed(ln)
             rec.feed(ln)
     bat, = view(db, 'Cave')['mobs']
+    db2 = connect(':memory:')
+    p = Parser('Hero')
+    rec = Recorder(db2, p, 'Hero_x')
+    for ln in ('You have entered Crypt.', 'You hit a crypt bat for 9 points of fire damage by Zap II.', 'You hit a crypt bat for 9 points of fire damage by Zap II. (Critical)',
+               'A crypt bat resisted your Zap II!', 'A crypt bat resisted your Slow!', 'You hit a crypt bat for 9 points of magic damage by Never Fails.',
+               "Bob tells the group, 'a crypt bat resisted your Zap II!'", 'You have slain a crypt bat!'):
+        p.feed('[Mon Dec 21 09:00:00 2026] ' + ln)
+        rec.feed('[Mon Dec 21 09:00:00 2026] ' + ln)
+    assert view(db2, 'Crypt')['mobs'][0]['resists'] == [('Zap II', 'fire', 1, 3), ('Slow', '', 1, None)], view(db2, 'Crypt')['mobs']
     assert bat['kills'] == 4 and bat['stats'] == {'kills': 2, 'hp': 101, 'low': 100, 'high': 102, 'secs': 7, 'top': 9,
                                                   'avg': 7, 'dps': 1}, bat
 

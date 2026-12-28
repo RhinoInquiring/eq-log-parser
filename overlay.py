@@ -426,7 +426,7 @@ class Overlay:
         c.create_rectangle(PAD / 2 + 2, y, w - PAD / 2 - 2, y + 36, fill=CARD, outline='')
         r = c.create_text(w - PAD - 5, y + 12, anchor='e', text=f'{short(hps)} hps', fill=HEAL, font=BOLD)
         c.create_text(PAD + 5, y + 12, anchor='w', fill=FG, font=FONT,
-                      text=clip(f'you {short(mine)}   ·   group {short(group)}', c.bbox(r)[0] - PAD - 12))
+                      text=clip(f'you {short(mine)}' + (f' ({info["over"]:.0f}% over)' if info.get('over') else '') + f'   ·   group {short(group)}', c.bbox(r)[0] - PAD - 12))
         x0, x1 = PAD + 5, w - PAD - 5
         c.create_rectangle(x0, y + 25, x1, y + 30, fill=HEAL_DIM, outline='')
         c.create_rectangle(x0, y + 25, x0 + (x1 - x0) * mine / group, y + 30, fill=HEAL, outline='')
@@ -478,7 +478,7 @@ class Overlay:
                                    ('top_session', 'Top hit (session)')) if self.show[t] and info[t]]
         if k == 'heal':
             mine, group, hps = info['heal']
-            return [('Healing', f'you {short(mine)}  ·  group {short(group)}  ·  {hps:,.0f} hps')]
+            return [('Healing', f'you {short(mine)}' + (f' ({info["over"]:.0f}% over)' if info.get('over') else '') + f'  ·  group {short(group)}  ·  {hps:,.0f} hps')]
         if k == 'defense':
             dfn = info['defense']
             return [('Defense', '  ·  '.join(f'{lab.lower()} {100 * dfn[k] / dfn["swings"]:.0f}%'

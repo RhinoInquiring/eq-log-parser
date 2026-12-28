@@ -39,7 +39,7 @@ RE_DOT = re.compile(r'^(.+?) (?:has|have) taken (\d+) damage (?:from your (.+?)|
 SHIELD = 'Damage shield'
 # 'a gnoll is tormented by YOUR frost for 12 points of non-melee damage.', "YOU are burned by x's flames for ..."
 RE_SHIELD = re.compile(r"^(.+?) (?:is|are) \w+ by (YOUR|.+?)(?:'s?)? (\w+) for (\d+) points? of non-melee damage[.!]")
-RE_HEAL = re.compile(r'^(.+?) healed (.+?)(?: over time)? for (\d+)(?: \(\d+\))? hit points(?: by (.+?))?\.')
+RE_HEAL = re.compile(r'^(.+?) healed (.+?)(?: over time)? for (\d+)(?: \((\d+)\))? hit points(?: by (.+?))?\.')   # healed (the heal's full size)
 RE_CAST = re.compile(r'^(.+?) begins? casting (.+?)\.$')
 RE_SLAIN_BY = re.compile(r'^(.+?) (?:has|have) been slain by (.+?)!$')
 RE_YOU_SLEW = re.compile(r'^You have slain (.+?)!$')
@@ -87,7 +87,7 @@ class Fight:
         self.xp = 0.0         # % experience gained during this fight
         self.target = None    # last enemy a friendly damaged
         self.edges = {}       # (src, tgt, ability) -> [total, hits, max, crits]
-        self.heals = {}       # (src, tgt, spell) -> [total, count]
+        self.heals = {}       # (src, tgt, spell) -> [total, count, overheal]
         self.misses = {}      # src -> melee swings that missed / were avoided
         self.avoid = {}       # (attacker, defender, outcome) -> count; outcome in AVOID or 'other'
         self.series = {}      # STEP-second bucket -> friendly damage
@@ -135,8 +135,8 @@ def merge(fights):
                 if e[2] > g[2]:
                     g[2] = e[2]
         for k, h in f.heals.items():
-            g = m.heals.setdefault(k, [0, 0])
-            g[0] += h[0]; g[1] += h[1]
+            g = m.heals.setdefault(k, [0, 0, 0])
+            g[0] += h[0]; g[1] += h[1]; g[2] += h[2]
         for k, n in f.misses.items():
             m.misses[k] = m.misses.get(k, 0) + n
         for k, n in f.avoid.items():
@@ -279,14 +279,10 @@ class Parser:
                 f = self.fight
                 src = self._norm(m[1])
                 tgt = src if m[2] in SELF else self._norm(m[2])
-                self.hit = src, tgt, m[4] or 'heal', -int(m[3])
+                self.hit = src, tgt, m[5] or 'heal', -int(m[3])
                 if f and not f.over(t):
-                    key = (src, tgt, m[4] or 'heal')
-                    h = f.heals.get(key)
-                    if h:
-                        h[0] += int(m[3]); h[1] += 1
-                    else:
-                        f.heals[key] = [int(m[3]), 1]
+                    h = f.heals.setdefault((src, tgt, m[5] or 'heal'), [0, 0, 0])
+                    h[0] += int(m[3]); h[1] += 1; h[2] += int(m[4]) - int(m[3]) if m[4] else 0
         elif 'slain' in msg:
             if m := RE_YOU_SLEW.match(msg):
                 self._kill(t, self._norm(m[1]), self.me)
@@ -629,17 +625,18 @@ class Parser:
         return out
 
     def healing_detail(self, f, name):
-        """(healing `name` did: [(spell, total, casts, [(target, total, casts)])],
-        healing `name` got: [(healer, total, casts, [(spell, total, casts)])]), biggest first."""
+        """(healing `name` did: [(spell, total, casts, overheal, [(target, total, casts, overheal)])],
+        healing `name` got: [(healer, total, casts, overheal, [(spell, total, casts, overheal)])]), biggest first."""
         done, got = {}, {}
         for (s, t, sp), h in f.heals.items():
             for side, who, key in ((done, s, (sp, t)), (got, t, (s, sp))):
                 if who == name:
-                    g = side.setdefault(key[0], [0, 0, {}])
-                    g[0] += h[0]; g[1] += h[1]
-                    b = g[2].setdefault(key[1], [0, 0])
-                    b[0] += h[0]; b[1] += h[1]
-        order = lambda d: sorted(((k, g[0], g[1], sorted(((x, *v) for x, v in g[2].items()), key=lambda r: -r[1]))
+                    g = side.setdefault(key[0], [0, 0, 0, {}])
+                    b = g[3].setdefault(key[1], [0, 0, 0])
+                    for i in range(3):
+                        g[i] += h[i]
+                        b[i] += h[i]
+        order = lambda d: sorted(((k, *g[:3], sorted(((x, *v) for x, v in g[3].items()), key=lambda r: -r[1]))
                                   for k, g in d.items()), key=lambda r: -r[1])
         return order(done), order(got)
 
@@ -761,6 +758,11 @@ class Parser:
         fr = self.is_friendly
         mine = sum(h[0] for (s, _, _), h in f.heals.items() if s == self.me)
         return mine, sum(h[0] for (s, _, _), h in f.heals.items() if fr(s))
+
+    def overheal(self, f, name):
+        """% of `name`'s healing that went over full health, or None without heals."""
+        got, over = (sum(h[i] for (s, _, _), h in f.heals.items() if s == name) for i in (0, 2))
+        return 100 * over / (got + over) if got + over else None
 
     def fight_damage(self, f):
         fr = self.is_friendly
@@ -895,8 +897,9 @@ if __name__ == '__main__':
     av = p.all_avoidance(f)
     assert av['Hero'] == (inc, out_) and av['Galen'][0] == pet
     assert p.all_abilities(f)['Hero'] == p.fight_abilities(f, 'Hero') == list(ab.values())
-    assert p.healing_detail(f, 'Hero') == ([('Vampiric Embrace', 40, 1, [('Hero', 40, 1)])],
-                                           [('Hero', 40, 1, [('Vampiric Embrace', 40, 1)])])
+    assert round(p.overheal(f, 'Hero')) == 84 and merge([f, f]).heals['Hero', 'Hero', 'Vampiric Embrace'][2] == 416 and p.overheal(f, 'Nobody') is None
+    assert p.healing_detail(f, 'Hero') == ([('Vampiric Embrace', 40, 1, 208, [('Hero', 40, 1, 208)])],
+                                           [('Hero', 40, 1, 208, [('Vampiric Embrace', 40, 1, 208)])])
     assert p.damage_taken(f, 'Hero') == [('a drolvarg sentry', 12, 1, 12, 2, [('Choking', 12, 1, 12)])]
     assert p.damage_taken(f, 'Galen')[0][:5] == ('a drolvarg sentry', 68, 1, 68, 1)
     assert p.enemies(m) == ['a drolvarg sentry', 'a gnoll']
