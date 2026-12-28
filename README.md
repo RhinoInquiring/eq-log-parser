@@ -90,7 +90,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   text of your own. **Customize alerts…** picks which, their sounds and where the banner sits.
 - **Epic tracker**: a second overlay listing the Epic 1.0 quest items for the zone you are in,
   your classes first (read from `/who`), with a ✓ on items you have. "Have" comes from the
-  game's inventory export (type `/outputfile inventory` in game) plus what you looted, merged or destroyed since.
+  game's inventory export (type `/outputfile inventory` in game) plus what you looted, merged, destroyed or handed in since.
   Right-click for all zones, only your classes, hiding collected items, or picking classes.
   Checklist from the [EQ Legends wiki](https://eqlwiki.com/Epic_1.0_Checklist_by_Zones).
 - **Database tab**: every mob you killed and item you looted, by zone and version of the zone (open world, instance,

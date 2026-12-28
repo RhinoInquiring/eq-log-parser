@@ -54,6 +54,8 @@ RE_LOOT = re.compile(r"^(--You have|You) looted (?:an? |(\d+) )?(.+?) from (.+?)
 RE_MADE = re.compile(r'(?:corpse|Chest) +to create (?:an? )?(.+)$')   # it went into the copy you hold
 RE_MERGED = re.compile(r'^You have successfully merged two items together to create a new item: (.+)$')
 RE_DESTROYED = re.compile(r'^You successfully destroyed (\d+) (.+)\.$')
+RE_OFFERED = re.compile(r'^You offered (\d+) (.+) to (.+)\.$')   # not '1,000 Platinum'
+RE_TRADED = re.compile(r'^You complete the trade with (.+)\.$')
 RE_FACTION = re.compile(r'^Your faction standing with (.+?) (?:has been adjusted by (-?\d+)|could not possibly get any (better|worse))\.')
 RE_WHO = re.compile(r'^\[\d+ ([A-Z]{3}(?:/[A-Z]{3})*)\] (\S+) ')   # /who: '[55 SHD/MNK/SHM] Name (Race) ...'
 RE_STANCE = re.compile(r'^You assume an? (.+?) stance\.$')
@@ -161,6 +163,7 @@ class Parser:
         self.stance = self.invocation = None   # yours, from the latest switch; None until the log shows one
         self.zone = None         # zone you are in, carried into a new session until the next zone line
         self.bag = []            # (t, item, what, how many) of changes to your bags, oldest first; see epic.Inventory.live
+        self._offers = []        # (to whom, item, how many) in the trade window, until it completes or is cancelled
         self.factions = []       # (t, faction, change, or 'better' / 'worse' = already at that end), oldest first
         self._fac_end = {}       # faction -> the end its last line said it is at
         self._pending = {}       # spell -> when you began casting it, until it lands or is interrupted
@@ -297,6 +300,15 @@ class Parser:
         elif msg.startswith('You successfully destroyed'):
             if m := RE_DESTROYED.match(msg):
                 self.bag.append((t, m[2], 'gone', int(m[1])))
+        elif msg.startswith('You offered '):
+            if m := RE_OFFERED.match(msg):
+                self._offers = [o for o in self._offers if o[0] == m[3]] + [(m[3], m[2], int(m[1]))]
+        elif msg.startswith('You complete the trade'):
+            if m := RE_TRADED.match(msg):
+                self.bag += [(t, item, 'gone', n) for who, item, n in self._offers if who == m[1]]
+                self._offers = []
+        elif msg == 'You have cancelled the trade.':
+            self._offers = []
         elif msg.startswith('You assume a'):
             if m := RE_STANCE.match(msg):
                 self.stance = m[1].capitalize()
@@ -306,6 +318,7 @@ class Parser:
                 self.invocation = m[1].capitalize()
                 self._setup('invokes', self.invocation, t)
         elif msg.startswith('You have entered '):
+            self._offers = []
             if m := RE_ZONE.match(msg):
                 self.zone = m[1]
                 if not s.zones or s.zones[-1] != m[1]:
@@ -784,6 +797,12 @@ if __name__ == '__main__':
         b.feed('[Mon Dec 28 01:00:00 2026] ' + ln)
     assert [e[1:] for e in b.bag] == [('Pearl', 'loot', 3), ('Hat +2', 'into', 1), ('Axe +3', 'merge', 1), ('Pearl', 'gone', 2)], b.bag
     assert [x[4] for x in b.sessions[0].loot] == [True, True, False, False]
+    b.bag.clear()
+    for ln in ('You offered 1 Quill to Anson.', 'You have cancelled the trade.', 'You offered 1 Eye to Vira.',
+               'You offered 1 Note to Marl to Marl Kastane.', 'You offered 2 Hat +2 to Marl Kastane.', 'You offered 1,000 Platinum to Marl Kastane.',
+               'You complete the trade with Marl Kastane.', 'You complete the trade with Marl Kastane.'):
+        b.feed('[Mon Dec 28 01:00:09 2026] ' + ln)
+    assert [e[1:] for e in b.bag] == [('Note to Marl', 'gone', 1), ('Hat +2', 'gone', 2)], b.bag   # not the cancelled or abandoned ones
     assert [f.visit for f in s.fights] == [0, 0] and p.zone_visits() == {'The Hole': [(0, 0)]}
     assert p.classes == ['SHD', 'MNK', 'SHM'], p.classes
     m = merge(s.fights)

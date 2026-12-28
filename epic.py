@@ -434,7 +434,7 @@ class Inventory:
 
     def live(self, events):
         """(counts, names, where, best) as of now: the export plus what the log says happened since. events = Parser.bag:
-        'loot' = new in your bags, 'into' = looted and merged into the copy you hold, 'merge' = you made one of two, 'gone' = destroyed."""
+        'loot' = new in your bags, 'into' = looted and merged into the copy you hold, 'merge' = you made one of two, 'gone' = destroyed or handed over."""
         counts, names, best = dict(self.counts), dict(self.names), dict(self.best)
         where, new = {k: dict(at) for k, at in self.where.items()}, ('Bags', 'Bags (new loot)')
 
