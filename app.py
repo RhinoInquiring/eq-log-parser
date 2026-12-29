@@ -9,6 +9,7 @@ import threading
 import time
 import webbrowser
 import tkinter as tk
+from collections import deque
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
@@ -25,6 +26,7 @@ import epic
 import factions
 import itemtab
 import mobdb
+import questalert
 import catalog
 import quests
 import resume
@@ -416,7 +418,8 @@ class App:
         self.epic, self.inventory, self.custom, self.quest_ov = None, None, None, None
         self.progress = quests.Progress()
         self.lock = threading.Lock()
-        self.timer_ov = self.alerts_win = None
+        self.timer_ov = self.alerts_win = self.quest_al = None
+        self.quest_seen = deque(maxlen=20)   # questalert.watch() of new lines, for poll_alerts
         self.alerts = alerts.Alerts()
         self.bank, self.game_dir = bankui.Watch(), ''
         self.db = self.recorder = None   # mob database; None if its file cannot be used
@@ -446,7 +449,7 @@ class App:
         # app controls sit on the right of the section tab row
         ctl = ttk.Frame(root)
         ctl.place(in_=sections, relx=1.0, x=-10, y=6, anchor='ne')   # follows the tab row below the update banner
-        self.show_dps, self.show_epic, self.show_quest, self.show_timers = (tk.BooleanVar(value=False) for _ in range(4))
+        self.show_dps, self.show_epic, self.show_quest, self.show_timers, self.show_qalert = (tk.BooleanVar(value=False) for _ in range(5))
         self.alerts_on = tk.BooleanVar(value=self.alerts.s['on'])
         self.click_through = tk.BooleanVar(value=False)
         ov = ttk.Menubutton(ctl, text='Overlays')
@@ -455,13 +458,14 @@ class App:
         m.add_checkbutton(label='Epic item tracker', variable=self.show_epic, command=self.toggle_epic)
         m.add_checkbutton(label='Quest tracker', variable=self.show_quest, command=self.toggle_quest)
         m.add_checkbutton(label='Respawn timers', variable=self.show_timers, command=self.toggle_timers)
+        m.add_checkbutton(label='Quest alerts (/con, loot, /say lookup)', variable=self.show_qalert, command=self.toggle_qalert)
         m.add_checkbutton(label='Alerts', variable=self.alerts_on, command=self.toggle_alerts)
         m.add_separator()
         m.add_command(label='Customize alerts…', command=self.customize_alerts)
         m.add_command(label='Customize DPS meter…', command=self.customize)
         m.add_checkbutton(label='Click-through (clicks go to the game)', variable=self.click_through,
                           command=lambda: [w.set_click_through(self.click_through.get())
-                                           for w in (self.overlay, self.epic, self.quest_ov, self.timer_ov) if w])
+                                           for w in (self.overlay, self.epic, self.quest_ov, self.timer_ov, self.quest_al) if w])
         ov['menu'] = m
         ov.pack(side='left')
         self.bank_on = tk.BooleanVar(value=load_cfg().get('bank_watch', False))
@@ -581,6 +585,8 @@ class App:
             self.toggle_quest()
         if load_cfg().get('timers_open'):
             self.toggle_timers()
+        if load_cfg().get('quest_alert_open'):
+            self.toggle_qalert(sample=False)
         self.tick()
         self.poll_alerts()
 
@@ -681,6 +687,53 @@ class App:
         self.quest_ov = None
         self.show_quest.set(False)
         self._remember_overlay(False, 'quest_open')
+
+    def toggle_qalert(self, sample=True):
+        if self.quest_al:
+            self.quest_al.close()
+        else:
+            self.quest_al = questalert.QuestAlert(self.root, self.show_quest_window, self._qalert_closed, sample)
+            self.quest_al.completed, self.quest_al.on_complete = self.quest_tab.completed, self.quest_tab.mark_complete
+            self.show_qalert.set(True)
+            self._remember_overlay(True, 'quest_alert_open')
+
+    def _qalert_closed(self):
+        self.quest_al = None
+        self.show_qalert.set(False)
+        self._remember_overlay(False, 'quest_alert_open')
+
+    def show_quest_window(self, title):
+        self.open_quest(title)
+        self.root.deiconify()
+        self.root.lift()
+
+    def quest_alerts(self):
+        """Looks up the mobs you conned and the items you looted since the last call."""
+        al = self.quest_al
+        while self.quest_seen:
+            kind, name = self.quest_seen.popleft()
+            if not al or not al.wants(kind, name):
+                continue
+            classes = [epic.CLASSES[a] for a in self.parser.classes if a in epic.CLASSES]
+            counts, char = self.bag_counts()[0], os.path.basename(self.path)[6:-4]
+            tracked = self.progress.active(char, classes)
+            how = {'classes': classes, 'skip': al.skip, 'common': al.common,
+                   'first': next((t for t in catalog.BY_TITLE if quests.TITLES.get(t, t) == tracked), None)}
+            if kind == 'lookup':
+                for item in questalert.linked(name)[:al.MAX]:
+                    al.alert(kind, item, questalert.lookup_rows(item, counts, classes, how['first']))
+                continue
+            if kind == 'item':
+                rows = questalert.item_rows(name, counts, **how)
+            else:
+                own = ()
+                if self.recorder:
+                    with self.lock:
+                        own = [r[0] for r in self.db.execute('SELECT DISTINCT item FROM loot WHERE src=? COLLATE NOCASE', (name,))]
+                rows = questalert.mob_rows(name, self.current_zone(), counts, own=own, **how)
+            al.alert(kind, name, rows)
+        if al:
+            al.tick()
 
     # ---- respawn timers and alerts ----
     def toggle_timers(self):
@@ -826,6 +879,10 @@ class App:
                 alerts.play(sound)
         except Exception:
             log.exception('Could not show an alert')
+        try:
+            self.quest_alerts()
+        except Exception:
+            log.exception('Could not show a quest alert')
         self.root.after(100, self.poll_alerts)
 
     def update_factions(self, events, now):
@@ -984,7 +1041,10 @@ class App:
                             if rec:
                                 rec.feed(ln)
                             if parser.live:
-                                self.alerts.check(ln[27:].rstrip(), parser.last_t)
+                                msg = ln[27:].rstrip()
+                                self.alerts.check(msg, parser.last_t)
+                                if self.quest_al and (seen := questalert.watch(msg)):
+                                    self.quest_seen.append(seen)
                         except sqlite3.Error:
                             log.exception('Mob database error; not recording until the app is restarted')
                             rec = None
@@ -1004,7 +1064,7 @@ class App:
         """Worker thread: the spell icons, then the wiki data of the Items and Factions tabs, so they open at once."""
         icons.load_spells()
         try:
-            itemtab.by_key(), itemtab.rewards(), factions.wiki()
+            itemtab.by_key(), itemtab.rewards(), factions.wiki(), questalert.index()
         except Exception:
             log.exception('Cannot read the wiki data ahead')
 
@@ -1608,6 +1668,7 @@ class App:
             if td:
                 self.due_alerts(td)
             qd = {'char': os.path.basename(self.path)[6:-4], 'classes': [epic.CLASSES[a] for a in p.classes if a in epic.CLASSES]}
+            self.exports.logged = p.achieved
             self.exports.refresh()
             self.update_factions(fac, now)
             qd['exports'] = self.exports.stamp   # redraw the overlay when they change

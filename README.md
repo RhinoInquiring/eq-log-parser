@@ -96,6 +96,14 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
 - **Alerts** (Overlays → Alerts, off at first): a banner over the game and a sound when you are stunned or summoned,
   get a tell, /con a rare creature, or a respawn timer runs out. Optional: resists, interrupts, buffs fading, and any
   text of your own. **Customize alerts…** picks which, their sounds and where the banner sits.
+- **Quest alerts** (Overlays → Quest alerts, off at first): a small window that only shows up when you /con a mob that
+  starts a quest or drops something one needs, or loot an item a quest wants. It says which quest and why; click it to
+  open the quest, or its buttons for the wiki page and an Allakhazam search
+  (the mob or item has them too). Only quests your classes can do, and not for items you already have enough of or quests you completed: the app
+  knows from your achievements (the log, or /outputfile achievements), or you say so with **Mark as completed** in the
+  Quests tab or a right-click on the alert. Right-click it for the
+  sound, how long it stays, common items (left out at first), or to stop alerts for one quest.
+  `/say lookup` and a linked item shows every quest for that item, for any class, completed or not. Others nearby can see what you say.
 - **Epic tracker**: a second overlay listing the Epic 1.0 quest items for the zone you are in,
   your classes first (read from `/who`), with a ✓ on items you have. "Have" comes from the
   game's inventory export (type `/outputfile inventory` in game) plus what you looted, merged, destroyed or handed in since.

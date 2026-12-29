@@ -47,10 +47,15 @@ def con(value):
     return next(name for v, name in CONS if value >= v)
 
 
+# wiki quest -> the achievements that together mean it is finished, where the game has another name for it
+ACHIEVEMENTS = {'Key to Charasis Quest': ['Key to Charasis'], "Sebilis and Veeshan's Peak Key Quest": ['Trakanon Idol', 'Key of Veeshan'],
+                'Hate, Betrayal, and Trust': ['Be Our Guest']}
+
+
 def achievement_names(q):
-    """Achievement names the game uses for a quest's completion."""
+    """Achievement names the game uses for a quest's completion: any one of them for an epic, else all."""
     if not q['epic']:
-        return []
+        return ACHIEVEMENTS.get(q['name'], [])
     c = q['class']
     # the game writes 'Shadowknight Epic 1.0' but 'Collections: Shadow Knight Epic'
     return list(dict.fromkeys([f'{c} Epic 1.0', f'{c.replace(" ", "").capitalize()} Epic 1.0', f'Collections: {c} Epic']))
@@ -59,19 +64,19 @@ def achievement_names(q):
 class Exports:
     """The game's achievement and faction exports (/outputfile achievements, /outputfile faction); reread on change.
     achievements: name -> (complete, [objective texts]); factions: name -> standing value in the export;
-    live: the same with the log's changes since, set by the app."""
+    live: the same with the log's changes since; logged: achievements the log says you completed. Both set by the app."""
 
     def __init__(self, game_dir, name_server):
         self.ach_path = os.path.join(game_dir, f'{name_server}-Achievements.txt')
         self.fac_glob = os.path.join(game_dir, f'{name_server}-*-Factions.txt')   # one per class played
-        self.achievements, self.factions, self.live = {}, {}, {}
+        self.achievements, self.factions, self.live, self.logged = {}, {}, {}, set()
         self.ach_mtime = self.fac_mtime = None
         self._fac_file = None
 
     @property
     def stamp(self):
         """Changes when something a quest shows may have changed."""
-        return self.ach_mtime, self.fac_mtime, tuple(self.live.get(n) for fs in FACTIONS.values() for n, *_ in fs)
+        return self.ach_mtime, self.fac_mtime, len(self.logged), tuple(self.live.get(n) for fs in FACTIONS.values() for n, *_ in fs)
 
     def refresh(self):
         self._read_achievements()
@@ -123,17 +128,27 @@ class Exports:
         self._fac_file, self.fac_mtime, self.factions = path, m, out
         log.info('Faction export read: %d factions from %s', len(out), os.path.basename(path))
 
+    def has(self, achievement):
+        return achievement in self.logged or self.achievements.get(achievement, (False,))[0]
+
+    def completed(self, title):
+        """Do your achievements say this wiki quest is finished?"""
+        q = BY_NAME.get(TITLES.get(title, title))
+        if q and q['epic']:
+            return any(map(self.has, achievement_names(q)))
+        return all(map(self.has, ACHIEVEMENTS.get(title, [title])))
+
     def requirements(self, q):
         """{'achievements': [(name, complete, objective)], 'factions': [(faction, need, value|None, ok|None, why)],
         'achieved': quest finished per the achievement export}."""
-        ach = [(n, *self.achievements[n]) for n in achievement_names(q) if n in self.achievements]
-        ach = [(n, done, objs[0] if objs else '') for n, done, objs in ach]
+        ach = [(n, self.has(n), next(iter(self.achievements.get(n, (0, []))[1]), '')) for n in achievement_names(q)
+               if n in self.achievements or n in self.logged]
         fac = []
         for name, need, why in FACTIONS.get(q['name'], []):
             v = self.live.get(name)
             ok = None if v is None else v >= (MAX if need == 'Max' else CON_MIN[need])
             fac.append((name, need, v, ok, why))
-        return {'achievements': ach, 'factions': fac, 'achieved': any(done for _, done, _ in ach)}
+        return {'achievements': ach, 'factions': fac, 'achieved': bool(ach) and (any if q['epic'] else all)(done for _, done, _ in ach)}
 
 
 def faction_text(name, need, v, ok):
@@ -327,7 +342,7 @@ WAYS, STEP_NEED, STEP_ITEMS = _step_ways()
 
 class Progress:
     """Steps done, the quest being tracked and the chosen test, per character. Kept in the settings
-    file under 'quests': {char: {'active': quest name, 'quests': {name: {'done': [keys], 'part': i}}}}."""
+    file under 'quests': {char: {'active': quest name, 'complete': [wiki titles you marked], 'quests': {name: {'done': [keys], 'part': i}}}}."""
 
     def __init__(self):
         self.data = load_cfg().get('quests', {})
@@ -342,6 +357,13 @@ class Progress:
 
     def done(self, char, name):
         return set(self.data.get(char, {}).get('quests', {}).get(name, {}).get('done', ()))
+
+    def complete(self, char):
+        return self.data.get(char, {}).get('complete', [])
+
+    def set_complete(self, char, title, on):
+        self.data.setdefault(char, {})['complete'] = sorted(set(self.complete(char)) | {title} if on else set(self.complete(char)) - {title})
+        self.save()
 
     def set_done(self, char, name, keys, on):
         q = self._q(char, name)
@@ -574,10 +596,12 @@ class QuestTab:
         self.nb = ttk.Notebook(f)   # All quests | Items you hold
         self.nb.pack(fill='both', expand=True)
         self.catalog = c = catalog.CatalogPages(self.nb, make_tree, self.status, self.show)
-        c.copy = self.copy_way
+        c.copy, c.completed = self.copy_way, self.completed
         self.reqs, self.pages = c.reqs, c.pages
         self.track_btn = ttk.Button(c.btns, text='Track in overlay', command=self.track)
         self.reset_btn = ttk.Button(c.btns, text='Reset progress', command=self.reset)
+        self.done_btn = ttk.Button(c.btns, command=self.mark_complete)
+        self.done_btn.pack(side='left', padx=(6, 0))
         self.pages.bind('<ButtonRelease-1>', lambda e: setattr(self, 'want', self.pages.index('current')))
         walk = ttk.Frame(self.pages, padding=(0, 8, 0, 0))
         self.pages.add(walk, text='Walkthrough')
@@ -631,6 +655,21 @@ class QuestTab:
                       'achieved': bool(self.exports) and self.exports.requirements(q)['achieved'],
                       'tracked': q['name'] == self.progress.active(self.char, self.classes)}
 
+    def completed(self, title):
+        """How we know a quest is finished: 'achievement', 'you' (marked it), 'steps' (all checked off), or ''."""
+        if self.exports and self.exports.completed(title):
+            return 'achievement'
+        if title in self.progress.complete(self.char):
+            return 'you'
+        s = self.status(title)
+        return 'steps' if s and s['total'] and s['done'] >= s['total'] else ''
+
+    def mark_complete(self, title=None):
+        """Mark a quest as completed, or take the mark off again; without a title the picked one."""
+        if title := title or self.catalog.picked():
+            self.progress.set_complete(self.char, title, title not in self.progress.complete(self.char))
+            self.fill_list()
+
     def set_char(self, char, classes, exports=None, bag=None, counts=None, bag_stamp=None, where=None):
         stamp = (exports and exports.stamp, bag_stamp)
         if (char, classes, stamp) != (self.char, self.classes, getattr(self, '_stamp', None)):
@@ -658,6 +697,10 @@ class QuestTab:
         self.pages.select(self.want if self.pages.tab(self.want, 'state') == 'normal' else 1 if q and self.want else 0)
         self.track_btn.pack_forget()
         self.reset_btn.pack_forget()
+        title = self.catalog.picked()
+        how = self.completed(title) if title else ''
+        self.done_btn.config(state='normal' if title and how in ('', 'you') else 'disabled', text={
+            '': 'Mark as completed', 'you': '✓ Completed  ·  undo', 'steps': '✓ Every step done', 'achievement': '✓ Completed (achievement)'}[how])
         if not q:
             return
         self.track_btn.pack(side='left', padx=(0, 6), before=self.catalog.wiki)
@@ -835,6 +878,18 @@ if __name__ == '__main__':   # self-test on a throwaway character
     fa = BY_NAME['The Fiery Avenger']
     assert fa['for'] == 'Paladin Epic' and not fa['epic'] and fa not in EPICS and item_rows(fa, {}) == []
     assert achievement_names(fa) == [] and len(EPICS) == 16
+    # finished quests: from achievements (export or log), or marked
+    ex = Exports('nowhere', 'x')
+    key = "Sebilis and Veeshan's Peak Key Quest"
+    ex.achievements = {'Trakanon Idol': (True, []), 'Key of Veeshan': (False, []), 'Monk Epic 1.0': (True, ['Obtain x']), 'Collections: Bard Epic': (False, [])}
+    assert [ex.completed(t) for t in ('Monk Epic Quest', 'Bard Epic Quest', key, 'Slave Keys')] == [True, False, False, False]
+    ex.logged = {'Key of Veeshan', 'Collections: Bard Epic', 'The Tragic Tale of House Everling'}
+    assert all(map(ex.completed, ('Bard Epic Quest', key, 'The Tragic Tale of House Everling')))
+    assert ex.requirements(BY_NAME['Bard Epic'])['achieved'] and all(t in catalog.BY_TITLE for t in ACHIEVEMENTS)
+    pr.set_complete('x', 'Slave Keys', True)
+    assert pr.complete('x') == ['Slave Keys'] and pr.complete('y') == []
+    pr.set_complete('x', 'Slave Keys', False)
+    assert pr.complete('x') == []
     m = {r[0]['item']: item_zone(r[0]) for r in item_rows(BY_NAME['Monk Epic'], {})}
     assert m['Silk Swatch'] == m['Spell: Gather Shadows'] == 'N/A'
     # quests added from 'All quests'

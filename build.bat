@@ -11,5 +11,6 @@ py -3.13 aas.py || exit /b 1
 py -3.13 itemtab.py || exit /b 1
 py -3.13 timers.py || exit /b 1
 py -3.13 alerts.py || exit /b 1
+py -3.13 questalert.py || exit /b 1
 py -3.13 bankui.py || exit /b 1
 py -3.13 -m PyInstaller --noconfirm --onefile --windowed --splash splash.png --name "EQ Log Parser" app.py

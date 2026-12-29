@@ -193,6 +193,7 @@ class CatalogPages:
         self.classes, self.counts, self.icon = [], {}, lambda item: ''   # icon is set by the app
         self.where, self.places = {}, None   # item key -> {(place, spot): how many}; what the place buttons were drawn for
         self.open_item = lambda name: None   # shows it in the Items tab; set by the app
+        self.completed = lambda title: ''   # how we know a quest is finished, or ''; set by the Quests tab
         self.copy = lambda cmd, button: None   # puts a command on the clipboard; set by the Quests tab
         self.loot, self.item = [], None   # recent_loot(); key of the item whose quests are shown
         self.here = None   # the zone you are in, as the log names it
@@ -340,9 +341,10 @@ class CatalogPages:
                        self.counts if self.only_held.get() else None, zone_keys(self.here or '') if pick == MY_ZONE else None)
         held = {q['name']: len(held_items(q, self.counts)) for q in found}
         st = {q['name']: self.status(q['name']) for q in found}
+        over = {n for n in st if self.completed(n)}
         if self.only_steps.get():
             found = [q for q in found if st[q['name']]]
-        part = {n: s['done'] / s['total'] if s else -1 for n, s in st.items()}   # no walkthrough sorts below 0 steps done
+        part = {n: 2 if n in over else s['done'] / s['total'] if s else -1 for n, s in st.items()}   # no walkthrough sorts below 0 steps done
         found.sort(key={'held': lambda q: held[q['name']], 'steps': lambda q: part[q['name']], 'level': lambda q: q['level']}.get(
             self.order, lambda q: q[self.order].lower()), reverse=self.reverse)
         # on top whatever the column sorted by: the tracked quest, then quests for the class filtered by
@@ -350,11 +352,11 @@ class CatalogPages:
         rows = []
         for q in found:
             s = st[q['name']]
-            tag = '' if not s else 'complete' if s['achieved'] or s['done'] >= s['total'] else 'tracked' if s['tracked'] else \
+            tag = 'complete' if q['name'] in over else '' if not s else 'tracked' if s['tracked'] else \
                 'started' if s['done'] else ''
             rows.append((q['name'], '', ('▶ ' if s and s['tracked'] else '') + q['name'], (
                 q['level'] or '', q['zone'], held[q['name']] or '',
-                '' if not s else '✓ done' if s['achieved'] else f'{s["done"]}/{s["total"]}'), tag))
+                '✓ done' if q['name'] in over else '' if not s else f'{s["done"]}/{s["total"]}'), tag))
         fill(self.quests, rows)
         where = '' if pick != MY_ZONE else f'{self.here}  ·  ' if self.here else 'No zone in your log yet  ·  '
         named = sum(class_rank(q, cls) < 2 for q in found)

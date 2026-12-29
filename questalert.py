@@ -1,0 +1,397 @@
+"""Quest alerts: a small window over the game that shows up when you /con a mob, or loot an item, that a quest needs,
+and when you /say lookup with an item linked."""
+import re
+import time
+import tkinter as tk
+import webbrowser
+from functools import cache
+
+import catalog
+import itemtab
+from alerts import SOUNDS, play
+from dbtab import lookup_url
+from eqlog import RE_LOOT
+from epic import item_key, plain_name
+from mobdb import RE_CON, RE_LOOKUP, clean
+from overlay import (ACCENT, BG, BOLD, CARD, DIM, FG, FONT, HEAD, HEAD_BG, HEAL, LINE_DIM, PAD, SMALL, Overlay, clip)
+
+COMMON = 10      # an item that more kinds of mob drop than this (Bone Chips, Star Ruby) says nothing about the mob
+QUIET = 600      # s before the same mob is shown again
+STARTS, DROPS, LOOT, GIVES, NAMED = 'starts', 'drops', 'loot', 'gives', 'named'
+
+
+def watch(msg):
+    """('mob', name) of a /con line, ('item', name) of an item you looted and kept,
+    ('lookup', text) of a /say lookup, else None."""
+    if '(Lvl: ' in msg and (m := RE_CON.match(msg)):
+        return 'mob', clean(m[1])
+    if msg.startswith('--You have looted ') and (m := RE_LOOT.match(msg)):
+        return 'item', m[3]
+    if m := RE_LOOKUP.match(msg):
+        return 'lookup', m[1].strip()
+    return None
+
+
+def linked(said):
+    """The items named in 'Helm of Rile +5 Rat Ear' (the log has a linked item as its plain name), or the text as it is."""
+    known = lambda s: item_key(s) in catalog.USES or item_key(s) in itemtab.by_key()
+    if known(said):
+        return [said]
+    words, out, i = said.split(), [], 0
+    while i < len(words):
+        n = next((n for n in range(len(words) - i, 0, -1) if known(' '.join(words[i:i + n]).strip(',;'))), 0)
+        if n:
+            out.append(' '.join(words[i:i + n]).strip(',;'))
+        i += n or 1
+    return out or [said]
+
+
+def people(giver):
+    """'Shakrn Meadowgreen, Ulan Meadowgreen' -> both; without the '(loc: ...)' some pages have."""
+    names = re.sub(r'\s*\(?\bloc\b.*$', '', giver, flags=re.I).split(',')
+    return [clean(n).lower() for n in names if n.strip()]
+
+
+@cache
+def index():
+    """(lower-case mob -> [(zone keys or None, item)], lower-case NPC -> [quest it starts], item key -> kinds of mob that drop it).
+    Takes a moment: the app calls it ahead in a worker thread."""
+    drops, givers, kinds = {}, {}, {}
+    for i in itemtab.items():
+        kinds[i['key']] = kinds.get(i['key'], set()) | {d[1].lower() for d in i['drops']}
+        if any(n for _, n in catalog.USES.get(i['key'], ())):
+            for zone, mob, *_ in i['drops']:
+                drops.setdefault(clean(mob).lower(), []).append((catalog.zone_keys(zone) if zone else None, i['name']))
+    for q in catalog.CATALOG:
+        for who in people(q['giver']):
+            givers.setdefault(who, []).append(q)
+    return drops, givers, {k: len(v) for k, v in kinds.items()}
+
+
+def _uses(item, counts, classes, skip, common):
+    """[(quest, how many it needs)] an item is handed in for, without the quests you hold enough of it for."""
+    key = item_key(item)
+    if not common and index()[2].get(key, 0) > COMMON:
+        return []
+    held = counts.get(key, 0)
+    return [(q, n) for q, n in catalog.USES.get(key, ()) if n and n > held and catalog.can_do(q, classes) and q['name'] not in skip]
+
+
+def _order(rows, classes, first):
+    """Your tracked quest, then the ones for your classes."""
+    return sorted(rows, key=lambda r: (r['quest'] != first, catalog.class_rank(catalog.BY_TITLE[r['quest']], classes)))
+
+
+def mob_rows(mob, zone, counts, classes=(), skip=(), own=(), common=False, first=None):
+    """[{'quest', 'kind', 'item', 'need', 'held', 'where'}] for a mob you /con. own = items your log says it dropped."""
+    drops, givers, _ = index()
+    here, k, rows = catalog.zone_keys(zone or ''), mob.lower(), []
+    for q in givers.get(k, ()):
+        if catalog.can_do(q, classes) and q['name'] not in skip:
+            rows.append({'quest': q['name'], 'kind': STARTS, 'item': '', 'need': 0, 'held': 0, 'where': ''})
+    items = {item_key(name): name for at, name in drops.get(k, ()) if not at or not here or at & here}
+    for name in own:
+        items.setdefault(item_key(name), catalog.item_name(item_key(name)) if item_key(name) in catalog.USES else name)
+    for key, name in items.items():
+        for q, n in _uses(name, counts, classes, skip, common):
+            rows.append({'quest': q['name'], 'kind': DROPS, 'item': name, 'need': n, 'held': counts.get(key, 0), 'where': ''})
+    return _order(rows, classes, first)
+
+
+def _where(q):
+    return f'to {q["giver"]}' + (f', {q["zone"]}' if q['zone'] else '') if q['giver'] else f'in {q["zone"]}' if q['zone'] else ''
+
+
+def item_rows(item, counts, classes=(), skip=(), common=False, first=None):
+    """The same for an item you just looted; counts already has it."""
+    key = item_key(item)
+    before = {**counts, key: max(0, counts.get(key, 0) - 1)}   # the one that makes it enough still counts
+    return _order([{'quest': q['name'], 'kind': LOOT, 'item': item, 'need': n, 'held': max(1, counts.get(key, 0)),
+                    'where': _where(q)}
+                   for q, n in _uses(item, before, classes, skip, common)], classes, first)
+
+
+def lookup_rows(item, counts, classes=(), first=None):
+    """Every quest an item belongs to, for any class: what takes it, then what gives it, then what only names it."""
+    key, rows = item_key(item), {}
+    row = lambda q, kind, n=0: rows.setdefault(q['name'], {'quest': q['name'], 'kind': kind, 'item': item, 'need': n,
+                                                           'held': counts.get(key, 0), 'where': _where(q)})
+    for q, n in catalog.USES.get(key, ()):
+        if n:
+            row(q, LOOT, n)
+    for q in itemtab.rewards().get(key, ()):
+        row(q, GIVES)
+    for q, _ in catalog.USES.get(key, ()):
+        row(q, NAMED)
+    for title in (t for i in itemtab.by_key().get(key, ()) for t in i['quests'] if t in catalog.BY_TITLE):
+        row(catalog.BY_TITLE[title], NAMED)
+    return sorted(_order(list(rows.values()), classes, first), key=lambda r: (LOOT, GIVES, NAMED).index(r['kind']))
+
+
+def text(r):
+    """The line under a quest's name."""
+    if r.get('over'):
+        return '✓ Completed  ·  ' + text({**r, 'over': False})
+    if r['kind'] == STARTS:
+        return 'Starts this quest'
+    if r['kind'] == GIVES:
+        return 'You get it from this quest'
+    if r['kind'] == NAMED:
+        return "Named on the quest's page"
+    if r['kind'] == DROPS:
+        return f'Drops {r["item"]}' + (f'  ·  you have {r["held"]} of {r["need"]}' if r['held'] or r['need'] > 1 else '')
+    done = 'you have enough' if r['held'] >= r['need'] else f'you have {r["held"]} of {r["need"]}'
+    return (f'{done}  ·  ' if r['need'] > 1 or r['held'] < r['need'] else '') + (f'Hand in {r["where"]}' if r['where'] else 'Hand it in')
+
+
+def pages(quest):
+    """[(button, address)]: the quest's wiki page, and a search because Allakhazam has its own names for some."""
+    return [('Wiki', catalog.url(quest)), ('Alla', lookup_url('Allakhazam', re.sub(r'\s*\([^)]*\)$', '', quest)))]
+
+
+def name_pages(name):
+    """The same for an item or mob: without its '+5', and a spell scroll's wiki page is the spell's."""
+    name = plain_name(name)
+    page = re.sub(r'^(Spell|Song): ', '', name)
+    return [('Wiki', catalog.url(page[0].upper() + page[1:])), ('Alla', lookup_url('Allakhazam', name))]
+
+
+class QuestAlert(Overlay):
+    """Hidden = fully transparent and click-through: showing a withdrawn window on Windows takes the keyboard away from the game."""
+    KEY = 'quest_alert'
+    ROW_H, MAX_ROWS, MAX_LOOKUP, MAX = 38, 5, 10, 3   # rows per alert, per lookup; alerts at once
+
+    def __init__(self, root, on_open, on_close, sample=True):
+        """on_open(quest title) shows it in the app. sample: say where alerts will show up."""
+        self.shown, self._rows, self._buttons, self._last, self._on = [], [], [], {}, None   # shown = [{'key', 'title', 'rows', 'until'}], newest first
+        super().__init__(root, '', on_close)
+        self.on_open = on_open
+        self.completed = lambda quest: ''      # set by the app: how we know a quest is finished ('you' = marked), or ''
+        self.on_complete = lambda quest: None   # set by the app: marks a quest as completed, or takes the mark off
+        if 'geometry' not in self.cfg:
+            self.top.geometry(f'340x100+{self.top.winfo_screenwidth() // 2 - 170}+{self.top.winfo_screenheight() // 4}')
+        self.c.bind('<ButtonRelease-1>', self._release)
+        self.top.attributes('-alpha', 0.0)
+        if sample:
+            self.shown = [{'key': 'sample', 'title': 'Quest alerts are on', 'rows': [], 'until': time.time() + 15}]
+        self._visible()
+
+    def _load(self, cfg):
+        self.alpha, self.auto = cfg.get('alpha', 0.92), True
+        self.seconds, self.sound = cfg.get('seconds', 12), cfg.get('sound', 'Notify')
+        self.mobs, self.items, self.common = cfg.get('mobs', True), cfg.get('items', True), cfg.get('common', False)
+        self.finished = cfg.get('finished', False)   # alerts for quests you completed too
+        self.skip = list(cfg.get('skip', ()))   # quests you do not want alerts for
+
+    def _state(self):
+        return {'seconds': self.seconds, 'sound': self.sound, 'mobs': self.mobs, 'items': self.items, 'common': self.common,
+                'finished': self.finished, 'skip': self.skip}
+
+    def _set(self, **kw):
+        for k, v in kw.items():
+            setattr(self, k, v)
+        self.save()
+        self._visible(True)
+
+    def wants(self, kind, name, now=None):
+        """Is this one to be looked up? Not switched off, and not a mob shown a moment ago."""
+        now = now or time.time()
+        return self.mobs and now - self._last.get(name.lower(), 0) > QUIET if kind == 'mob' else kind == 'lookup' or self.items
+
+    def alert(self, kind, name, rows, now=None):
+        rows = [{**r, 'over': bool(self.completed(r['quest']))} for r in rows]
+        if kind != 'lookup' and not self.finished:
+            rows = [r for r in rows if not r['over']]
+        if not rows and kind != 'lookup':
+            return
+        now = now or time.time()
+        if kind == 'mob':
+            self._last[name.lower()] = now
+        links = name_pages(name)
+        name = name[0].upper() + name[1:]
+        self.shown = [{'key': (kind, name), 'title': {'mob': name, 'item': f'Looted: {name}', 'lookup': f'Lookup: {name}'}[kind],
+                       'links': links, 'note': f'No quest on the wiki names {name}.', 'max': self.MAX_LOOKUP if kind == 'lookup' else self.MAX_ROWS, 'rows': rows, 'until': now + self.seconds}] + [
+            a for a in self.shown if a['key'] not in ((kind, name), 'sample')][:self.MAX - 1]
+        self._visible(True)
+        play(self.sound)
+
+    def tick(self, now=None):
+        """Called often: takes away what has been up long enough, unless the mouse is on it."""
+        if not self.shown:
+            return
+        now, t = now or time.time(), self.top
+        x, y = t.winfo_pointerxy()
+        if not self.click_through and t.winfo_x() <= x < t.winfo_x() + t.winfo_width() and t.winfo_y() <= y < t.winfo_y() + t.winfo_height():
+            for a in self.shown:
+                a['until'] = max(a['until'], now + 2)
+        left = [a for a in self.shown if a['until'] > now]
+        if len(left) != len(self.shown):
+            self.shown = left
+            self._visible(True)
+
+    def _visible(self, redraw=False):
+        on = bool(self.shown)
+        if on != self._on:
+            self._on, keep = on, self.click_through
+            Overlay.set_click_through(self, not on or keep)
+            self.click_through = keep
+        if on and redraw:
+            self.redraw()
+        self.top.attributes('-topmost', True)
+        self.top.attributes('-alpha', self.alpha if on else 0.0)
+
+    def set_click_through(self, on):
+        Overlay.set_click_through(self, on or not self.shown)
+        self.click_through = on
+
+    def _row_at(self, e):
+        return next((what for y0, y1, what in self._rows if y0 <= e.y < y1), None)
+
+    def _release(self, e):
+        x0, y0 = self._start[:2]
+        if self._resize or abs(e.x_root - x0) > 3 or abs(e.y_root - y0) > 3:
+            return self.save()
+        if e.y < HEAD and e.x > self.top.winfo_width() - 24:   # the x
+            self.shown = []
+            return self._visible()
+        for x0, y0, x1, y1, page in self._buttons:
+            if x0 <= e.x < x1 and y0 <= e.y < y1:
+                return webbrowser.open(page)
+        if quest := self._row_at(e):
+            self.on_open(quest)
+
+    def _drop(self, quest):
+        """Takes a quest out of the alerts on screen; what you looked up stays."""
+        mine = lambda a: a['key'][0] == 'lookup'
+        for a in self.shown:
+            if not mine(a):
+                a['rows'] = [r for r in a['rows'] if r['quest'] != quest]
+        self.shown = [a for a in self.shown if a['rows'] or mine(a)]
+
+    def _skip(self, quest):
+        self.skip.append(quest)
+        self._drop(quest)
+        self._set()
+
+    def _complete(self, quest):
+        self.on_complete(quest)
+        over = bool(self.completed(quest))
+        for r in (r for a in self.shown for r in a['rows'] if r['quest'] == quest):
+            r['over'] = over
+        if over and not self.finished:
+            self._drop(quest)
+        self._visible(True)
+
+    def _menu(self, e):
+        m = tk.Menu(self.top, tearoff=0)
+        tick = lambda on, label: ('✓  ' if on else '     ') + label
+        if quest := self._row_at(e):
+            m.add_command(label=f'Open {quest}', command=lambda: self.on_open(quest))
+            if (how := self.completed(quest)) in ('', 'you'):
+                m.add_command(label=f'I have not completed {quest}' if how else f'I completed {quest}', command=lambda: self._complete(quest))
+            m.add_command(label=f'No more alerts for {quest}', command=lambda: self._skip(quest))
+            m.add_separator()
+        m.add_command(label=tick(self.mobs, 'Mobs you /con'), command=lambda: self._set(mobs=not self.mobs))
+        m.add_command(label=tick(self.items, 'Items you loot'), command=lambda: self._set(items=not self.items))
+        m.add_command(label=tick(self.common, 'Common items too (Bone Chips, gems…)'), command=lambda: self._set(common=not self.common))
+        m.add_command(label=tick(self.finished, 'Quests you completed too'), command=lambda: self._set(finished=not self.finished))
+        if self.skip:
+            m.add_command(label=f'Bring back alerts for {len(self.skip)} quest{"s" * (len(self.skip) != 1)} you turned off', command=lambda: self._set(skip=[]))
+        m.add_separator()
+        for label, attr, options in (('Stay on screen', 'seconds', [(s, f'{s} seconds') for s in (6, 12, 20, 40)]),
+                                     ('Opacity', 'alpha', [(a, f'{a:.0%}') for a in (1.0, 0.92, 0.85, 0.7, 0.55)])):
+            sub = tk.Menu(m, tearoff=0)
+            for v, t in options:
+                sub.add_command(label=t + ('  ✓' if getattr(self, attr) == v else ''), command=lambda attr=attr, v=v: self._set(**{attr: v}))
+            m.add_cascade(label=label, menu=sub)
+        sub = tk.Menu(m, tearoff=0)
+        for s in SOUNDS:
+            sub.add_command(label=s + ('  ✓' if s == self.sound else ''), command=lambda s=s: (self._set(sound=s), play(s)))
+        m.add_cascade(label='Sound', menu=sub)
+        m.add_command(label='Click-through (undo in main window)', command=lambda: self.set_click_through(True))
+        m.add_command(label='Turn quest alerts off', command=self.close)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def _links(self, links, x, y, h):
+        """Buttons for [(label, address)], the last one ending at x; returns the x left of them."""
+        c = self.c
+        for label, page in reversed(links):
+            c.create_rectangle(x - 36, y, x, y + h, fill=HEAD_BG, outline=ACCENT)
+            c.create_text(x - 18, y + h / 2, text=label, fill=FG, font=SMALL)
+            self._buttons.append((x - 36, y, x + 1, y + h + 1, page))
+            x -= 41
+        return x
+
+    def redraw(self):
+        c = self.c
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 100 or not self.shown:
+            return
+        c.delete('all')
+        self._rows, self._buttons, y = [], [], 0
+        for n, a in enumerate(self.shown):
+            c.create_rectangle(0, y, w, y + HEAD, fill=HEAD_BG, outline='')
+            x = self._links(a.get('links', ()), w - 26, y + 3, HEAD - 6)
+            c.create_text(PAD, y + HEAD / 2, anchor='w', text=clip(a['title'], x - PAD - 6, 7), fill=ACCENT, font=BOLD)
+            if not n:
+                c.create_text(w - 12, HEAD / 2, text='✕', fill=DIM, font=BOLD)
+            y += HEAD + 3
+            if not a['rows']:
+                c.create_text(PAD + 2, y + 2, anchor='nw', width=w - 2 * PAD - 4, fill=FG, font=FONT,
+                              text=a.get('note') or 'They show up here when you /con a mob or loot an item a quest needs, or /say lookup and link an item. Drag this where you want them; right-click for options.')
+                y = c.bbox('all')[3] + 6
+            for r in a['rows'][:a['max']]:
+                c.create_rectangle(PAD / 2 + 2, y, w - PAD / 2 - 2, y + self.ROW_H - 2, fill=CARD, outline='')
+                x = self._links(pages(r['quest']), w - PAD - 2, y + 8, 20)
+                c.create_text(PAD + 4, y + 10, anchor='w', text=clip(r['quest'], x - PAD - 6, 7), fill=FG, font=BOLD)
+                c.create_text(PAD + 4, y + 26, anchor='w', text=clip(text(r), x - PAD - 6, 5.6), font=SMALL,
+                              fill=HEAL if r['kind'] == LOOT else DIM)
+                self._rows.append((y, y + self.ROW_H, r['quest']))
+                y += self.ROW_H
+            if a['rows'] and len(a['rows']) > a['max']:
+                c.create_text(PAD + 4, y + 8, anchor='w', text=f'+{len(a["rows"]) - a["max"]} more', fill=DIM, font=SMALL)
+                y += 18
+        c.create_rectangle(0, 0, w - 1, y + 2, outline=LINE_DIM)
+        if abs(h - (y + 4)) > 1:
+            self.top.geometry(f'{w}x{int(y + 4)}')
+
+
+if __name__ == '__main__':
+    assert watch('*Froggy scowls at you, ready to attack -- looks like quite a gamble. (Lvl: 55) (loot locked)') == ('mob', 'Froggy')
+    assert watch('A gnoll regards you indifferently -- You could probably win this fight. (Lvl: 28)') == ('mob', 'a gnoll')
+    assert watch("--You have looted a Rat Ear from a rat's corpse.--") == ('item', 'Rat Ear')
+    assert watch("You looted a Rat Ear from a rat's corpse and sold it for 2 copper.") is None and watch("Hero says, 'hi'") is None
+    assert people('Shakrn Meadowgreen, Ulan Meadowgreen') == ['shakrn meadowgreen', 'ulan meadowgreen']
+    assert people('Marlyn McMerin Loc: -3813, 1668, -102') == people('Marlyn McMerin (loc: 59, 350)') == ['marlyn mcmerin']
+    drops, givers, kinds = index()
+    assert len(drops) > 2000 and len(givers) > 600 and kinds['bone chips'] > COMMON
+    SEB, KEY = 'The Ruins of Sebilis 4 (Refined)', "Sebilis and Veeshan's Peak Key Quest"
+    zone = next(z for z, i in drops['drusella sathir'] if i == 'Blackened Crystal Heart')
+    got = [(r['quest'], r['kind'], r['item']) for r in mob_rows('Drusella Sathir', next(iter(zone)), {})]
+    assert (KEY, DROPS, 'Blackened Crystal Heart') in got, got
+    assert not any(r['item'] == 'Blackened Crystal Heart' for r in mob_rows('Drusella Sathir', next(iter(zone)), {'blackened crystal heart': 1}))   # you have it
+    assert KEY not in [r['quest'] for r in mob_rows('Drusella Sathir', next(iter(zone)), {}, skip=[KEY])]
+    assert mob_rows('Drusella Sathir', 'Halas', {}) == []   # a mob of that name in another zone
+    assert mob_rows('Drusella Sathir', next(iter(zone)), {}, first=KEY)[0]['quest'] == KEY
+    assert mob_rows('skeletal champion', SEB, {}) == [] != mob_rows('skeletal champion', SEB, {}, common=True)
+    assert mob_rows('Basher Nanrum', 'Grobb', {})[0]['kind'] == STARTS
+    assert [r['item'] for r in mob_rows('a made up mob', SEB, {}, own=['Left Goblin Ear'])] and mob_rows('a made up mob', SEB, {}, own=['Rusty Dagger']) == []
+    ear = next(n for q, n in catalog.USES['left goblin ear'] if n)
+    assert item_rows('Left Goblin Ear', {'left goblin ear': ear}) and not item_rows('Left Goblin Ear', {'left goblin ear': ear + 1})   # up to the last one needed
+    assert item_rows('Bone Chips', {'bone chips': 1}) == [] and item_rows('Rusty Dagger', {}) == []
+    r = {'quest': 'Q', 'kind': LOOT, 'item': 'Ear', 'need': 4, 'held': 2, 'where': 'to Bosec, Hold'}
+    assert text(r) == 'you have 2 of 4  ·  Hand in to Bosec, Hold' and text({**r, 'held': 4}).startswith('you have enough')
+    assert text({**r, 'over': True}) == '✓ Completed  ·  you have 2 of 4  ·  Hand in to Bosec, Hold'
+    assert text({**r, 'need': 1}) == 'Hand in to Bosec, Hold' and text({**r, 'kind': DROPS}) == 'Drops Ear  ·  you have 2 of 4'
+    assert watch("You say, 'lookup Helm of Rile +5'") == watch("You say, 'Lookup: Helm of Rile +5 '") == ('lookup', 'Helm of Rile +5')
+    assert watch("Galen says, 'lookup Rat Ear'") is watch("You say, 'look up there'") is watch("You say, 'lookup'") is None
+    assert linked('Left Goblin Ear +2') == ['Left Goblin Ear +2'] and linked('please Bone Chips, Left Goblin Ear') == ['Bone Chips', 'Left Goblin Ear']
+    assert linked('Some Made Up Thing') == ['Some Made Up Thing'] and lookup_rows('Some Made Up Thing', {}) == []
+    got = lookup_rows('Bone Chips', {}, ['Monk'])
+    assert len(got) >= 9 and got[0]['kind'] == LOOT and got[-1]['kind'] == NAMED and len({r['quest'] for r in got}) == len(got)
+    assert ('A Job for Nanrum', GIVES) in [(r['quest'], r['kind']) for r in lookup_rows('Hematite', {})]
+    assert [p for _, p in name_pages('Helm of Rile +5')] == ['https://eqlwiki.com/Helm_of_Rile', lookup_url('Allakhazam', 'Helm of Rile')]
+    assert [p for _, p in name_pages('a gnoll')] == ['https://eqlwiki.com/A_gnoll', lookup_url('Allakhazam', 'gnoll')]
+    assert name_pages('Spell: Gate')[0][1] == 'https://eqlwiki.com/Gate'
+    assert [p for _, p in pages('Bone Chips (Kaladim)')] == ['https://eqlwiki.com/Bone_Chips_%28Kaladim%29', lookup_url('Allakhazam', 'Bone Chips')]
+    print('ok')

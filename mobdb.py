@@ -21,12 +21,13 @@ ALONE = 8           # s without a sign of a second mob of the same name, before 
 ALWAYS_MIN = 3      # visits before "always" is claimed
 
 RE_VERSION = re.compile(r'^(.+?)(?: - (Solo|Group))?(?: \d+ \((' + '|'.join(TIERS) + r')\))?$')
-RE_CON = re.compile(r'^(.+?)( - a rare creature -)? (?:scowls|glares|glowers|looks|regards|judges|kindly) .*\(Lvl: (\d+)\)$')
+RE_CON = re.compile(r'^(.+?)( - a rare creature -)? (?:scowls|glares|glowers|looks|regards|judges|kindly) .*\(Lvl: (\d+)\)(?: \(loot locked\))?$')
 RE_INSTANCE = re.compile(r'^(?:Player \S+ creating instance (.+?) \d+|(\S+) has been added to (.+?))\.$')
 RE_PLAYER = re.compile(r'^(?:\[(?:\d+ [A-Z/]+|ANONYMOUS)\] (\w+) |(\w+) tells (?:the |\w+:\d)|(\w+) has joined the (?:group|raid))')
 RE_TRADE = re.compile(r'^You complete the trade with (.+)\.$')
 RE_SPEECH = re.compile(r"^(.+?) (?:says|shouts|whispers|tells you)(?:,? in [\w ]+)?,? '(.+)'[^']*$")
 RE_SAY = re.compile(r"^You say(?:,? in [\w ]+)?, '(.+)'$")
+RE_LOOKUP = re.compile(r"^You say(?:,? in [\w ]+)?, '\s*lookup\b[\s:,]*(\S.*)'$", re.I)   # for questalert.py, not said to an NPC
 RE_OFFER = re.compile(r'^You offered (\d+) (.+) to (.+)\.$')
 # pets and shopkeepers' sales talk
 RE_CHATTER = re.compile(r"\b[Mm]aster[.!,]|oh great one|my shop,|^(?:Hi there|Hello there|Greetings), \w+\. (?:Just browsing|How about a nice|You look like you could use)|"
@@ -123,7 +124,7 @@ class Recorder:
             return
         if self.waiting and t - self.waiting[0][0] > AGGRO:
             self._settle(t)
-        if " '" in msg and (m := RE_SAY.match(msg)):
+        if " '" in msg and (m := RE_SAY.match(msg)) and not RE_LOOKUP.match(msg):
             self.said = t, m[1]
         elif " '" in msg and (m := RE_SPEECH.match(msg)):
             self._speech(t, m[1], m[2].strip())

@@ -176,6 +176,7 @@ class Parser:
         self.used = set()        # abilities you activated
         self.xp_bare, self.xp_stated = [], []   # when XP lines gave no % (at the level cap) / gave one
         self._offers = []        # (to whom, item, how many) in the trade window, until it completes or is cancelled
+        self.achieved = set()    # achievements the log says you completed
         self.factions = []       # (t, faction, change, or 'better' / 'worse' = already at that end), oldest first
         self._fac_end = {}       # faction -> the end its last line said it is at
         self._pending = {}       # spell -> when you began casting it, until it lands or is interrupted
@@ -231,6 +232,9 @@ class Parser:
                 return
         if msg[:1] == '[' and (m := RE_WHO.match(msg)) and m[2] == self.me:
             self.classes = m[1].split('/')
+            return
+        if msg.startswith('You have completed achievement: '):
+            self.achieved.add(msg[32:].strip())
             return
         if msg.startswith('Your faction standing'):
             if m := RE_FACTION.match(msg):
@@ -988,6 +992,9 @@ if __name__ == '__main__':
     assert z.visit_span(0, 0)[1] - z.visit_span(0, 0)[0] == 600 and len(z.visit_fights(0, 2)) == 2
     for x in ('has been adjusted by -5', 'could not possibly get any worse', 'could not possibly get any worse', 'has been adjusted by 8'):
         z.feed(f'[Tue Dec 15 19:31:00 2026] Your faction standing with Frogloks of Guk {x}.')
+    z.feed('[Mon Dec 28 15:57:59 2026] You have completed achievement: Collections: Cleric Epic')
+    z.feed('[Mon Dec 28 15:57:59 2026] Galen has completed achievement: Get Stupid')
+    assert z.achieved == {'Collections: Cleric Epic'}
     assert [x[1:] for x in z.factions] == [('Frogloks of Guk', -5), ('Frogloks of Guk', 'worse'), ('Frogloks of Guk', 8)]
     z.feed('[Wed Dec 16 19:00:00 2026] You slash a froglok for 10 points of damage.')   # new session, same zone
     assert z.sessions[1].visits[0][0] == 'The Ruins of Sebilis' and z.fight.visit == 0
