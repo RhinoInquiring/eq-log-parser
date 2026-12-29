@@ -1,4 +1,5 @@
 """The Raids tab: every raid boss, the difficulties you killed it at since the weekly reset, and your last kill.
+And the raid bosses overlay: who is left in the raid you are in.
 
 The bosses are those of the game's achievements export, the kills those of the database (mobdb.py). The log never states
 a raid boss's lockout, so the week is worked out from the clock. The default, Tuesday 8:00 Pacific, is what players
@@ -10,14 +11,15 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-from mobdb import TIERS
-from overlay import load_cfg, save_cfg
+from mobdb import MODE_SQL, TIERS, named_mobs
+from overlay import ACCENT, BOLD, CARD, DIM, FG, FONT, HEAD, HEAD_BG, HEAL, PAD, SMALL, Overlay, clip, load_cfg, save_cfg
 
 DAY = 86400
 DAYS = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')
 # achievement -> the name it dies under, where they differ. The Looters are five mobs: the chest comes with the Scoundrel's death
 ALIAS = {'innoruuk': 'innoruuktheprinceofhate', 'queenvelazudizok': 'queenvelazuldizok',
          'drolvarglooters': 'drolvargscoundrel'}
+LOOTERS = {'drolvargbrute', 'drolvargmender', 'drolvargshocktrooper', 'drolvargtracker'}   # not bosses of their own
 COMMAND = '/outputfile achievements'
 
 
@@ -71,6 +73,122 @@ def table(raids, kills, start):
 def kills(db, char):
     return db.execute("SELECT t, mob, tier, instance OR size != '' FROM kills JOIN visits ON visits.id = visit WHERE char = ?",
                       (char,)).fetchall()
+
+
+def raid_kills(db, base):
+    """([(visit, its start, t, mob)] of every raid in this zone, oldest first, {lower-case named mobs})."""
+    return db.execute(f"SELECT v.id, v.start, k.t, k.mob FROM kills k JOIN visits v ON v.id = k.visit WHERE v.base = ? "
+                      f"AND {MODE_SQL} = 'raid' ORDER BY v.start, k.t", (base,)).fetchall(), named_mobs(db)
+
+
+def bosses_left(bosses, rows, named, visit, skip=(), gone=()):
+    """(rows of the bosses still up, how many there are) in this visit. bosses: the names the achievements list for the
+    zone; the other named mobs are known from the raids you did there before, so a first raid shows only the former.
+    skip: keys that are no boss, gone: keys dead without a kill in the log. A row: {'key', 'name', 'left', 'maybe' (not
+    there in every raid)}, in the order you killed them last time."""
+    names, runs, now = {key(b): b for b in bosses}, {}, {}
+    wanted = set(names)
+    for v, start, t, mob in rows:
+        k = key(mob)
+        if k in wanted or mob.lower() in named and k not in LOOTERS:
+            names.setdefault(k, mob[0].upper() + mob[1:])
+            if v == visit:
+                now[k] = now.get(k, 0) + 1
+            else:
+                runs.setdefault(v, {}).setdefault(k, []).append(t - start)
+    need, order = dict.fromkeys(names, 1), {}
+    for run in runs.values():
+        order.update((k, ts[0]) for k, ts in run.items())
+    for k in set(names) - wanted:
+        need[k] = min((len(run[k]) for run in runs.values() if k in run), default=1)
+    full = [run for run in runs.values() if wanted <= set(run)]   # raids you finished
+    names = {k: n for k, n in names.items() if k not in skip}
+    out = [{'key': k, 'name': n, 'left': need[k] - now.get(k, 0), 'maybe': k not in wanted and any(k not in run for run in full)}
+           for k, n in names.items() if k not in gone and now.get(k, 0) < need[k]]
+    return sorted(out, key=lambda r: order.get(r['key'], 1e9)), len(names)
+
+
+class BossOverlay(Overlay):
+    """The bosses left in the raid you are in."""
+    KEY = 'boss_overlay'
+    ROW_H = 22
+
+    def __init__(self, root, on_close):
+        super().__init__(root, '', on_close)
+        self.auto = True
+        self.skip = self.cfg.get('skip', {})                    # base zone -> [keys you said are no boss]
+        self.gone = self.cfg.get('gone', {'visit': None, 'keys': []})   # dead, but the log missed it; this raid only
+        self._rows = []
+
+    def _state(self):
+        return {'skip': self.skip, 'gone': self.gone}
+
+    def _drop(self, row, for_good):
+        if not self.data:   # you left while the menu was open
+            return
+        if for_good:
+            self.skip.setdefault(self.data['base'], []).append(row['key'])
+        else:
+            if self.gone['visit'] != self.data['visit']:
+                self.gone = {'visit': self.data['visit'], 'keys': []}
+            self.gone['keys'].append(row['key'])
+        self._set()
+
+    def _restore(self):
+        self.skip.pop(self.data['base'], None)
+        self.gone = {'visit': None, 'keys': []}
+        self._set()
+
+    def _menu(self, e):
+        m = tk.Menu(self.top, tearoff=0)
+        d = self.data or {}
+        if row := next((r for y, r in self._rows if y <= e.y < y + self.ROW_H), None):
+            m.add_command(label=f'{row["name"]} is dead (this raid)', command=lambda: self._drop(row, False))
+            m.add_command(label=f'{row["name"]} is not a boss: never show it here', command=lambda: self._drop(row, True))
+            m.add_separator()
+        if d and (self.skip.get(d['base']) or self.gone['visit'] == d['visit']):
+            m.add_command(label='Bring back the ones I removed', command=self._restore)
+            m.add_separator()
+        sub = tk.Menu(m, tearoff=0)
+        for a in (1.0, 0.85, 0.7, 0.55, 0.4):
+            sub.add_command(label=f'{a:.0%}' + ('  ✓' if self.alpha == a else ''), command=lambda a=a: self._set(alpha=a))
+        m.add_cascade(label='Opacity', menu=sub)
+        m.add_command(label='Click-through (undo in main window)', command=lambda: self.set_click_through(True))
+        m.add_command(label='Close raid bosses', command=self.close)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def redraw(self):
+        """data = {'zone', 'base', 'visit', 'bosses', 'rows', 'named'} (see bosses_left), or None outside a raid."""
+        c, d = self.c, self.data
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 100:
+            return
+        c.delete('all')
+        self._rows = []
+        rows, total = bosses_left(d['bosses'], d['rows'], d['named'], d['visit'], self.skip.get(d['base'], ()),
+                                  self.gone['keys'] if self.gone['visit'] == d['visit'] else ()) if d else ([], 0)
+        c.create_rectangle(0, 0, w, HEAD, fill=HEAD_BG, outline='')
+        right = w - PAD
+        if total:
+            right = c.bbox(c.create_text(right, HEAD / 2, anchor='e', fill=FG if rows else HEAL, font=BOLD,
+                                         text=f'{len(rows)} of {total} left' if rows else 'All dead'))[0]
+        c.create_text(PAD, HEAD / 2, anchor='w', fill=ACCENT, font=BOLD, text=clip(f'BOSSES  ·  {d["zone"]}' if d else 'RAID BOSSES', right - PAD - 6, 7))
+        y, x0, x1 = HEAD + 3, PAD / 2 + 2, w - PAD / 2 - 2
+        for r in rows:
+            c.create_rectangle(x0, y, x1, y + self.ROW_H - 2, fill=CARD, outline='')
+            note = '  '.join([f'×{r["left"]}'] * (r['left'] > 1) + ['not always here'] * r['maybe'])
+            t = c.create_text(x1 - 6, y + self.ROW_H / 2 - 1, anchor='e', text=note, fill=DIM, font=SMALL)
+            c.create_text(x0 + 6, y + self.ROW_H / 2 - 1, anchor='w', fill=DIM if r['maybe'] else FG, font=FONT,
+                          text=clip(r['name'], (c.bbox(t)[0] if note else x1) - x0 - 12))
+            self._rows.append((y, r))
+            y += self.ROW_H
+        note = ('Shows up once you are in a raid.' if not d else '' if rows else 'Every boss known here is dead.' if total else
+                f'No boss known here yet. Type {COMMAND} once.')
+        if note:
+            c.create_text(PAD + 2, y + 9, anchor='w', text=clip(note, w - 2 * PAD, 5), fill=DIM, font=SMALL)
+            y += 18
+        if abs(h - (y + 4)) > 1:
+            self.top.geometry(f'{w}x{int(y + 4)}')
 
 
 class RaidTab:
@@ -184,4 +302,13 @@ if __name__ == '__main__':
                        {'name': 'Maestro', 'done': False, 'week': {}, 'n': 0, 'last': None}], r
     assert r[1][1][0]['week'] == {} and r[1][1][0]['n'] == 1   # the open world does not count for the week
     assert table([('Peak', [('Drolvarg Looters', True)])], [(20, 'Drolvarg Scoundrel', 1, 1), (19, 'Drolvarg Mender', 1, 1)], 10)[0][1][0]['week'] == {1: 20}
+
+    # the overlay: Boss A is listed by the achievements; the rest is known from two raids before this one (3)
+    R = [(1, 0, 10, 'Guard Captain'), (1, 0, 20, 'Twin'), (1, 0, 21, 'Twin'), (1, 0, 30, 'a rat'), (1, 0, 40, 'Boss A'),
+         (2, 100, 105, 'Twin'), (2, 100, 106, 'Twin'), (2, 100, 107, 'Drolvarg Brute'), (2, 100, 150, 'Boss A')]
+    N = {'guard captain', 'twin', 'drolvarg brute', 'boss a'}
+    left = lambda now, **kw: (lambda r: ([(x['name'], x['left'], x['maybe']) for x in r[0]], r[1]))(bosses_left(['Boss A'], R + now, N, 3, **kw))
+    assert left([]) == ([('Twin', 2, False), ('Guard Captain', 1, True), ('Boss A', 1, False)], 3), left([])
+    assert left([(3, 200, 210, 'Twin'), (3, 200, 211, 'Boss A')]) == ([('Twin', 1, False), ('Guard Captain', 1, True)], 3)
+    assert left([(3, 200, 210, 'Boss A')], skip=['twin'], gone=['guardcaptain']) == ([], 2)
     print('ok')

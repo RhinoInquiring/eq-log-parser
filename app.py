@@ -420,7 +420,7 @@ class App:
         self.epic, self.inventory, self.custom, self.quest_ov = None, None, None, None
         self.progress = quests.Progress()
         self.lock = threading.Lock()
-        self.timer_ov = self.alerts_win = self.quest_al = None
+        self.timer_ov = self.boss_ov = self.alerts_win = self.quest_al = None
         self.quest_seen = deque(maxlen=20)   # questalert.watch() of new lines, for poll_alerts
         self.alerts = alerts.Alerts()
         self.bank, self.game_dir = bankui.Watch(), ''
@@ -451,7 +451,7 @@ class App:
         # app controls sit on the right of the section tab row
         ctl = ttk.Frame(root)
         ctl.place(in_=sections, relx=1.0, x=-10, y=6, anchor='ne')   # follows the tab row below the update banner
-        self.show_dps, self.show_epic, self.show_quest, self.show_timers, self.show_qalert = (tk.BooleanVar(value=False) for _ in range(5))
+        self.show_dps, self.show_epic, self.show_quest, self.show_timers, self.show_bosses, self.show_qalert = (tk.BooleanVar(value=False) for _ in range(6))
         self.alerts_on = tk.BooleanVar(value=self.alerts.s['on'])
         self.click_through = tk.BooleanVar(value=False)
         ov = ttk.Menubutton(ctl, text='Overlays')
@@ -460,6 +460,7 @@ class App:
         m.add_checkbutton(label='Epic item tracker', variable=self.show_epic, command=self.toggle_epic)
         m.add_checkbutton(label='Quest tracker', variable=self.show_quest, command=self.toggle_quest)
         m.add_checkbutton(label='Respawn timers', variable=self.show_timers, command=self.toggle_timers)
+        m.add_checkbutton(label='Raid bosses left', variable=self.show_bosses, command=self.toggle_bosses)
         m.add_checkbutton(label='Quest alerts (/con, loot, /say lookup)', variable=self.show_qalert, command=self.toggle_qalert)
         m.add_checkbutton(label='Alerts', variable=self.alerts_on, command=self.toggle_alerts)
         m.add_separator()
@@ -467,7 +468,7 @@ class App:
         m.add_command(label='Customize DPS meter…', command=self.customize)
         m.add_checkbutton(label='Click-through (clicks go to the game)', variable=self.click_through,
                           command=lambda: [w.set_click_through(self.click_through.get())
-                                           for w in (self.overlay, self.epic, self.quest_ov, self.timer_ov, self.quest_al) if w])
+                                           for w in (self.overlay, self.epic, self.quest_ov, self.timer_ov, self.boss_ov, self.quest_al) if w])
         ov['menu'] = m
         ov.pack(side='left')
         self.bank_on = tk.BooleanVar(value=load_cfg().get('bank_watch', False))
@@ -599,6 +600,8 @@ class App:
             self.toggle_quest()
         if load_cfg().get('timers_open'):
             self.toggle_timers()
+        if load_cfg().get('bosses_open'):
+            self.toggle_bosses()
         if load_cfg().get('quest_alert_open'):
             self.toggle_qalert(sample=False)
         self.tick()
@@ -768,6 +771,32 @@ class App:
         self.timer_ov = None
         self.show_timers.set(False)
         self._remember_overlay(False, 'timers_open')
+
+    def toggle_bosses(self):
+        if self.boss_ov:
+            self.boss_ov.close()
+        else:
+            self.boss_ov = raids.BossOverlay(self.root, self._bosses_closed)
+            self.show_bosses.set(True)
+            self._remember_overlay(True, 'bosses_open')
+
+    def _bosses_closed(self):
+        self.boss_ov = None
+        self.show_bosses.set(False)
+        self._remember_overlay(False, 'bosses_open')
+
+    def boss_data(self):
+        """What BossOverlay needs for the raid you are in, or None outside one. Call under the lock."""
+        rec = self.recorder
+        if not (rec and self.parser.live and rec.visit is not None):
+            return None
+        key = id(rec), rec.changes, rec.visit
+        if key != getattr(self, '_boss_key', None):
+            zone, base, mode = self.db.execute(f'SELECT zone, base, {mobdb.MODE_SQL} FROM visits WHERE id=?', (rec.visit,)).fetchone()
+            self._boss_key = key
+            self._boss_src = dict(zip(('rows', 'named'), raids.raid_kills(self.db, base)), zone=zone, base=base,
+                                  visit=rec.visit) if mode == 'raid' else None
+        return self._boss_src and {**self._boss_src, 'bosses': [b for b, _ in dict(self.exports.raids).get(self._boss_src['base'], ())]}
 
     def timer_data(self):
         """Respawn timers for the zone you are in, or None. Call under the lock."""
@@ -1682,6 +1711,7 @@ class App:
                 ov = self.overlay and self.overlay_data()
                 ep = self.epic and self.epic_data()
                 td = (self.timer_ov or self.alerts.s['on']) and self.timer_data()
+                bosses = self.boss_ov and self.boss_data()
                 fac, now = p.factions[:], self.now()
                 lines, is_live, stance, invoke = p.lines, p.live, p.stance, p.invocation
                 key = (len(p.fights), p.fight and p.fight.end)   # gem 1 from this session's Spellblade procs
@@ -1717,6 +1747,8 @@ class App:
                 self.epic.update(ep)
             if self.timer_ov:
                 self.timer_ov.update(td)
+            if self.boss_ov:
+                self.boss_ov.update(bosses)
             if td:
                 self.due_alerts(td)
             qd = {'char': os.path.basename(self.path)[6:-4], 'classes': [epic.CLASSES[a] for a in p.classes if a in epic.CLASSES]}

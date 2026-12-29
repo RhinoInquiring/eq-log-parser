@@ -89,6 +89,10 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
     starts. The app puts the big bank back. If the game was already loaded, load your skin again.
   - **Your screen**: **Auto** picks the slot size from the game's resolution (40 pixels from 1440 high, 30 below that) and
     keeps the window within the screen. You can also pick 30 or 40 yourself.
+- **Raid bosses left**: an overlay with the bosses still up in the raid you are in; a boss goes away when it dies. It lists
+  those of the game's achievements (type `/outputfile achievements` in game once) and every named mob you killed there in
+  an earlier raid, in the order you killed them last time, so a zone's first raid shows only the former. "Not always
+  here" = it was missing from a raid you finished. Right-click a boss if it died too far away for your log, or if it is no boss.
 - **Respawn timers**: an overlay with a countdown for each named mob you kill in the zone you are in. The time is the
   shortest gap seen between your own kills of it, so a mob can be up earlier than shown, and it gets better as you farm. `~` marks a mob
   you have not timed yet (it borrows the zone's usual time), `≤` a time measured across visits. Right-click a mob to set
