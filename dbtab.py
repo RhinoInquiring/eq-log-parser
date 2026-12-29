@@ -1,4 +1,4 @@
-"""Database tab: zone -> version (raid, dungeon crawl, instance, open world; difficulty) -> mobs + drops, encounters."""
+"""NPC tab (under Database): zone -> version (raid, dungeon crawl, instance, open world; difficulty) -> mobs + drops, encounters."""
 import re
 import time
 import tkinter as tk
@@ -285,7 +285,7 @@ class DatabaseTab:
     # ---- drawing ----
     def update(self, db, stamp):
         """Called every tick; redraws when something was added and the tab is on screen."""
-        if db is None or not self.frame.winfo_ismapped() or (db, stamp) == self.stamp:
+        if db is None or not self.frame.winfo_viewable() or (db, stamp) == self.stamp:
             return
         if self.stamp and self.stamp[0] is db and time.time() - self.drawn < REDRAW:
             return

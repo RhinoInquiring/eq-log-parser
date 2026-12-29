@@ -30,7 +30,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   - **Damage taken** by the focused player, per mob: click a mob to open Player review on it.
 - Damage shields count, both yours and the mobs', as **Damage shield (frost)**, **(thorns)** and so on.
 - **Players tab**: damage, DPS, hits, max, crit %, proc %, healing and damage taken per
-  player/pet, drilling down to each skill and each target. Spell and melee icons come from
+  player, pets under their owner where the log tells whose they are, drilling down to each skill and each target. Spell and melee icons come from
   the game files.
 - **Defense tab**: hit / miss / dodge / parry / block / riposte / rune-absorb rates for
   attacks on your group and your group's attacks on mobs.
@@ -63,17 +63,17 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   and whether cards sit across in a row or down as a list.
 - **Overheal**: Player review → Healing shows how much of each heal went over full health. Right-click the dashboard tiles to add
   "Your overheal". Lifetaps count too, so it is not all wasted mana.
-- **Mob resists**: Database tab, under a mob's drops: how often it resisted each of your spells and their damage type. The log has no line
+- **Mob resists**: Database > NPC tab, under a mob's drops: how often it resisted each of your spells and their damage type. The log has no line
   for a slow or debuff that lands, so those show only how often they were resisted. Spells nothing ever resisted are left out.
-- **AAs tab**: unspent points, AAs per hour for every session, and what you bought. Type `/alternateadv list` in game once
+- **Player > AAs tab**: unspent points, AAs per hour for every session, and what you bought. Type `/alternateadv list` in game once
   to also see every ability with its text, the ones that have a next rank and what it costs. The game prints no rank numbers, and lists
   a maxed ability just like one you never bought, so a rank shows only when you bought it with the log on. At the level cap the
   log has no XP %, so the XP / hour tile and the overlay's experience card show AAs instead.
-- **Raids tab**: every raid boss by zone, the difficulties you killed it at this week, your kills and the last one. The list comes
+- **Player > Raids tab**: every raid boss by zone, the difficulties you killed it at this week, your kills and the last one. The list comes
   from `/outputfile achievements` (type it in game once), the kills from your log. "Not killed this week" leaves out what you
   killed at any difficulty. Only instances count for the week. The log does not say when raid lockouts reset: Tuesday 8:00 AM
   Pacific is what players report, not confirmed. **Change reset…** sets another day and hour, in your own time.
-- **Factions tab**: your standing with every faction, kept current: the game's export (type `/outputfile faction` in
+- **Player > Factions tab**: your standing with every faction, kept current: the game's export (type `/outputfile faction` in
   game once) plus every change in your log since. Shows what this session gained or lost, per hour, and how far the next
   level is. The quests' faction checks use the same live numbers. Pick a faction to see what raises and lowers it: your own
   kills and hand-ins with the real points each gave, then the quests and mobs the wiki lists, by zone, with their /way.
@@ -93,7 +93,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   you have not timed yet (it borrows the zone's usual time), `≤` a time measured across visits. Right-click a mob to set
   its time yourself. Only for the open world and private zones: raids and dungeon crawls have no respawns. The log does
   not say that a zone is a crawl until you finish it, so right-click → This is a dungeon crawl when you start one.
-  A lower-case name counts as named if /con calls it a rare creature or you marked it in the Database tab.
+  A lower-case name counts as named if /con calls it a rare creature or you marked it in the NPC tab.
   - **Camp** (button in its title): every mob you kill gets a row, trash too, until you click it again or leave the zone.
     `×3` is how many of that name spawn there, worked out from your kills like the respawn time (it takes one round);
     right-click to correct either. "One every 7:00" is the average time between kills of it.
@@ -107,13 +107,21 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   knows from your achievements (the log, or /outputfile achievements), or you say so with **Mark as completed** in the
   Quests tab or a right-click on the alert. Right-click it for the
   sound, how long it stays, common items (left out at first), or to stop alerts for one quest.
-  `/say lookup` and a linked item shows every quest for that item, for any class, completed or not. Others nearby can see what you say.
+  `/say lookup` and a linked item shows which mobs drop that item and every quest for it, for any class,
+  completed or not. Others nearby can see what you say.
+- **Link players**: see the damage of players too far away for your log. **New room** makes a code and copies a chat line with it: paste it in
+  group chat and everybody there with the app is asked to join (tells, raid and guild chat work too). Each app then
+  sends its own damage to a small relay every few seconds and gets the others'. Only fights in the same zone count, and
+  what your log already saw is not counted twice. What is sent is encrypted with the room code: your character's name, its
+  pets' names, the zone and the damage. The relay keeps it in memory for half a minute. It runs on a free Cloudflare
+  account, see `relay/README.md` to run your own (enter its https address as the room code). New rooms are made
+  from the code you entered last. Off until you use it. Healing, damage taken and the numbers per mob still come from your own log.
 - **Epic tracker**: a second overlay listing the Epic 1.0 quest items for the zone you are in,
   your classes first (read from `/who`), with a ✓ on items you have. "Have" comes from the
   game's inventory export (type `/outputfile inventory` in game) plus what you looted, merged, destroyed or handed in since.
   Right-click for all zones, only your classes, hiding collected items, or picking classes.
   Checklist from the [EQ Legends wiki](https://eqlwiki.com/Epic_1.0_Checklist_by_Zones).
-- **Database tab**: every mob you killed and item you looted, by zone and version of the zone (open world, instance,
+- **Database > NPC tab**: every mob you killed and item you looted, by zone and version of the zone (open world, instance,
   dungeon crawl, raid; Solo / Group; difficulty): pick the zone, then its version with the buttons beside the name. It fills itself while you play, and keeps what it has when the log
   is deleted.
   - **Mobs & items**: pick a mob on the left to see what it dropped on the right, with icons and drops per kill. Icon numbers
@@ -134,18 +142,18 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
     in your loot filter or inventory export: those files have the item id it needs). A dungeon crawl is only recognised
     once completed; tag one you left early yourself.
   - Saved in `.eq-log-parser.db` in your user folder.
-- **Items tab**: about 12,000 items from the [EQ Legends wiki](https://eqlwiki.com), plus anything in your own log it lacks.
+- **Database > Items tab**: about 12,000 items from the [EQ Legends wiki](https://eqlwiki.com), plus anything in your own log it lacks.
   - Search by name, effect, mob or zone; filter by slot, class, and what you hold or looted; click a column to sort (best first).
   - An item shows its stats and where yours is, then: what you looted it from, its quests (reward, hand in or only
     mentioned), who drops it with level and chance, who sells it, how it is made and what it is used to make.
   - Pick a row for a button that copies its `/way`, opens the quest or shows the other item; double-click does the same.
-    Double-click an item in the Database or Quests tab to open it here.
+    Double-click an item in the NPC or Quests tab to open it here.
   - **+ slider**: the stats at +0 to +11, starting at your own + (from the inventory export), with a box for a filled Amplification
     slot at +11. The rules are those of the wiki's slider, checked against item windows of two +11 weapons in game; amplified
     armor and items that list their own Void resist are not confirmed. Damage bonus is for character level 55.
   - The app itself never contacts the wiki for this;
     `tools/build_items.py` rebuilds the list. Wiki content is CC BY-NC-SA 4.0 and must stay free.
-- **Quests tab + quest tracker**: about 900 quests from the [EQ Legends wiki](https://eqlwiki.com).
+- **Database > Quests tab + quest tracker**: about 900 quests from the [EQ Legends wiki](https://eqlwiki.com).
   - **All quests**: search by name, item, reward, giver or zone; filter by class, zone, level, only quests with a
     walkthrough, or only quests you hold an item for. **In my zone** (in the zone list) shows the quests that start in
     or send you to the zone you are in, and follows you as you zone. With a class picked, quests only for that class come
@@ -206,4 +214,4 @@ Windows SmartScreen may warn on first run because the exe is unsigned: **More in
 - App log (**App logs** button): `%LOCALAPPDATA%\EQ Log Parser\logs\app.log` for the exe,
   `logs\app.log` from source. The status bar at the bottom shows an error count when errors occur; click it to open the folder.
 
-Self-tests: `py -3.13 eqlog.py` and `py -3.13 mobdb.py` (each prints `ok`).
+Self-tests: `py -3.13 eqlog.py`, `py -3.13 link.py` and `py -3.13 mobdb.py` (each prints `ok`).

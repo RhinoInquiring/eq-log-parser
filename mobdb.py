@@ -438,7 +438,7 @@ def drops(rows):
 
 
 def mob_stats(rows):
-    """[(hp, secs, hits, melee, top, dmg)], one per kill -> what the Database tab shows. The lowest and highest tenth of
+    """[(hp, secs, hits, melee, top, dmg)], one per kill -> what the NPC tab shows. The lowest and highest tenth of
     the HP values are left out: a mob fought partly out of range of your log reads low."""
     if not rows:
         return None
@@ -481,7 +481,7 @@ def spawn_label(seen, vs, named, crawl):
 
 
 def view(db, base, key=None):
-    """Everything the Database tab shows for a zone (key None) or one version of it (its tier None: any difficulty)."""
+    """Everything the NPC tab shows for a zone (key None) or one version of it (its tier None: any difficulty)."""
     named = named_mobs(db)
     players = {r[0].lower() for r in db.execute('SELECT name FROM players')}
     edits = {k: (n, b) for k, n, b in db.execute('SELECT key, name, bosses FROM encounters')}

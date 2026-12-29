@@ -128,6 +128,31 @@ def lookup_rows(item, counts, classes=(), first=None):
     return sorted(_order(list(rows.values()), classes, first), key=lambda r: (LOOT, GIVES, NAMED).index(r['kind']))
 
 
+def sources(item, own=(), zone=''):
+    """(heading, [(who, the rest)]): the mobs that drop an item, the ones you got it from first, then the ones in your zone;
+    without any, where else it comes from. own = {(mob, zone): times} from your log."""
+    of, here = itemtab.by_key().get(item_key(item), ()), catalog.zone_keys(zone or '')
+    rows = []   # [mob, zone, level, how rare, times you got it]
+    for at, mob, lvl, rare, _ in (d for i in of for d in i['drops']):
+        if [mob, at] not in [r[:2] for r in rows]:
+            rows.append([mob, at, lvl, rare, 0])
+    for (mob, at), n in dict(own).items():
+        hit = next((r for r in rows if clean(r[0]).lower() == clean(mob).lower() and (not r[1] or catalog.zone_keys(r[1]) & catalog.zone_keys(at))), None)
+        if hit:
+            hit[4] += n
+        elif mob:
+            rows.append([clean(mob), at, '', '', n])
+    rows.sort(key=lambda r: (-r[4], not (here and here & catalog.zone_keys(r[1]))))
+    if rows:
+        return 'Dropped by', [(r[0][0].upper() + r[0][1:], '  ·  '.join(x for x in (
+            f'you got {r[4]}' if r[4] else '', r[1], f'level {r[2]}' if r[2] else '', r[3]) if x)) for r in rows]
+    for head, found in (('Sold by', [(who, at) for i in of for at, who, _ in i['sold']]), ('Foraged in', [(at, '') for i in of for at in i['forage']]),
+                        ('Made with', [(skill, ', '.join(parts)) for i in of for skill, _, _, parts in i['made']])):
+        if found:
+            return head, found
+    return 'Dropped by', []
+
+
 def text(r):
     """The line under a quest's name."""
     if r.get('over'):
@@ -159,7 +184,7 @@ def name_pages(name):
 class QuestAlert(Overlay):
     """Hidden = fully transparent and click-through: showing a withdrawn window on Windows takes the keyboard away from the game."""
     KEY = 'quest_alert'
-    ROW_H, MAX_ROWS, MAX_LOOKUP, MAX = 38, 5, 10, 3   # rows per alert, per lookup; alerts at once
+    ROW_H, MAX_ROWS, MAX_LOOKUP, MAX_FROM, MAX = 38, 5, 10, 6, 3   # rows per alert, per lookup, of who drops it; alerts at once
 
     def __init__(self, root, on_open, on_close, sample=True):
         """on_open(quest title) shows it in the app. sample: say where alerts will show up."""
@@ -198,7 +223,8 @@ class QuestAlert(Overlay):
         now = now or time.time()
         return self.mobs and now - self._last.get(name.lower(), 0) > QUIET if kind == 'mob' else kind == 'lookup' or self.items
 
-    def alert(self, kind, name, rows, now=None):
+    def alert(self, kind, name, rows, now=None, source=None):
+        """source = sources() of an item you looked up."""
         rows = [{**r, 'over': bool(self.completed(r['quest']))} for r in rows]
         if kind != 'lookup' and not self.finished:
             rows = [r for r in rows if not r['over']]
@@ -210,7 +236,7 @@ class QuestAlert(Overlay):
         links = name_pages(name)
         name = name[0].upper() + name[1:]
         self.shown = [{'key': (kind, name), 'title': {'mob': name, 'item': f'Looted: {name}', 'lookup': f'Lookup: {name}'}[kind],
-                       'links': links, 'note': f'No quest on the wiki names {name}.', 'max': self.MAX_LOOKUP if kind == 'lookup' else self.MAX_ROWS, 'rows': rows, 'until': now + self.seconds}] + [
+                       'links': links, 'source': source, 'note': f'No quest on the wiki names {name}.', 'max': self.MAX_LOOKUP if kind == 'lookup' else self.MAX_ROWS, 'rows': rows, 'until': now + self.seconds}] + [
             a for a in self.shown if a['key'] not in ((kind, name), 'sample')][:self.MAX - 1]
         self._visible(True)
         play(self.sound)
@@ -312,6 +338,20 @@ class QuestAlert(Overlay):
         m.add_command(label='Turn quest alerts off', command=self.close)
         m.tk_popup(e.x_root, e.y_root)
 
+    def _draw_source(self, head, found, w, y):
+        c = self.c
+        for i, (who, rest) in enumerate(found[:self.MAX_FROM] or [('nothing the wiki or your log knows of', '')]):
+            if not i:
+                c.create_text(PAD + 2, y + 8, anchor='w', text=head, fill=DIM, font=SMALL)
+            t = c.create_text(PAD + 70, y + 8, anchor='w', text=clip(who, w - PAD - 74, 6), fill=FG if found else DIM, font=SMALL)
+            x = c.bbox(t)[2] + 6
+            c.create_text(x, y + 8, anchor='w', text=clip(rest, w - PAD - x, 5.6), fill=DIM, font=SMALL)
+            y += 16
+        if len(found) > self.MAX_FROM:
+            c.create_text(PAD + 70, y + 8, anchor='w', text=f'+{len(found) - self.MAX_FROM} more', fill=DIM, font=SMALL)
+            y += 16
+        return y + 4
+
     def _links(self, links, x, y, h):
         """Buttons for [(label, address)], the last one ending at x; returns the x left of them."""
         c = self.c
@@ -336,6 +376,8 @@ class QuestAlert(Overlay):
             if not n:
                 c.create_text(w - 12, HEAD / 2, text='✕', fill=DIM, font=BOLD)
             y += HEAD + 3
+            if a.get('source'):
+                y = self._draw_source(*a['source'], w, y)
             if not a['rows']:
                 c.create_text(PAD + 2, y + 2, anchor='nw', width=w - 2 * PAD - 4, fill=FG, font=FONT,
                               text=a.get('note') or 'They show up here when you /con a mob or loot an item a quest needs, or /say lookup and link an item. Drag this where you want them; right-click for options.')
@@ -379,6 +421,13 @@ if __name__ == '__main__':
     ear = next(n for q, n in catalog.USES['left goblin ear'] if n)
     assert item_rows('Left Goblin Ear', {'left goblin ear': ear}) and not item_rows('Left Goblin Ear', {'left goblin ear': ear + 1})   # up to the last one needed
     assert item_rows('Bone Chips', {'bone chips': 1}) == [] and item_rows('Rusty Dagger', {}) == []
+    head, found = sources('Spirit Wracked Urn', {}, 'Howling Stones')
+    assert head == 'Dropped by' and ('Drusella Sathir', True) in [(w, 'Howling Stones' in r) for w, r in found], found
+    n = len(found)
+    head, found = sources('Spirit Wracked Urn', {('*Drusella Sathir', 'Howling Stones'): 2, ('a made up mob', 'Halas'): 1}, 'Halas')
+    assert found[0][0] == 'Drusella Sathir' and found[0][1].startswith('you got 2') and found[1] == ('A made up mob', 'you got 1  ·  Halas') and len(found) == n + 1
+    assert sources('Some Made Up Thing') == ('Dropped by', [])
+    assert {sources(i['name'])[0] for i in itemtab.items()} == {'Dropped by', 'Sold by', 'Foraged in', 'Made with'}
     r = {'quest': 'Q', 'kind': LOOT, 'item': 'Ear', 'need': 4, 'held': 2, 'where': 'to Bosec, Hold'}
     assert text(r) == 'you have 2 of 4  ·  Hand in to Bosec, Hold' and text({**r, 'held': 4}).startswith('you have enough')
     assert text({**r, 'over': True}) == '✓ Completed  ·  you have 2 of 4  ·  Hand in to Bosec, Hold'

@@ -193,7 +193,7 @@ class FactionTab:
     def update(self, events, values, exported, start, log_start, now, db=None, changes=0):
         """Called every tick; redraws when a faction changed or a minute passed, if the tab is on screen."""
         stamp = (len(events), exported, start, int(now // 60), changes)
-        if self.frame.winfo_ismapped() and stamp != self.stamp:
+        if self.frame.winfo_viewable() and stamp != self.stamp:
             self.stamp, self.data = stamp, (events, values, exported, start, log_start, now)
             if db is not None and (id(db), changes) != self.db_stamp:
                 self.db_stamp = id(db), changes

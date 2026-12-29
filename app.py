@@ -25,6 +25,7 @@ import dbtab
 import epic
 import factions
 import itemtab
+import link
 import mobdb
 import questalert
 import raids
@@ -445,7 +446,7 @@ class App:
         self.errs.pack(side='right', padx=(0, 14))
         self.errs.bind('<Button-1>', lambda e: os.startfile(applog.LOG_DIR))
 
-        sections = ttk.Notebook(root, style='Section.TNotebook')   # top level: Combat | Quests | Database | Items | Factions | AAs | Raids
+        sections = ttk.Notebook(root, style='Section.TNotebook')   # Combat | Database: NPC, Quests, Items | Player: Factions, AAs, Raids
         sections.pack(fill='both', expand=True)
         # app controls sit on the right of the section tab row
         ctl = ttk.Frame(root)
@@ -481,6 +482,11 @@ class App:
         m.add_command(label='Put the original bank window back', command=self.restore_bank)
         bk['menu'] = m
         bk.pack(side='left', padx=(6, 0))
+        self.link, self.link_win = link.Link(self), None
+        self.link_btn = ttk.Button(ctl, text='Link players', command=self.link_players)
+        self.link_btn.pack(side='left', padx=(6, 0))
+        if (c := load_cfg().get('link', {})).get('on'):
+            self.link.start(c.get('code', ''))
         ttk.Button(ctl, text='Open log…', command=self.open).pack(side='left', padx=(6, 0))
         ttk.Button(ctl, text='App logs', command=lambda: os.startfile(applog.LOG_DIR)).pack(side='left', padx=(6, 0))
         self.sections = sections
@@ -495,22 +501,27 @@ class App:
             root.after(3000, self.check_update)
         combat = ttk.Frame(sections)
         sections.add(combat, text='Combat')
-        self.quest_tab = quests.QuestTab(sections, self.progress, self.quests_changed, make_tree)
-        sections.add(self.quest_tab.frame, text='Quests')
-        self.db_tab = dbtab.DatabaseTab(sections, make_tree, self.lock)
-        sections.add(self.db_tab.frame, text='Database')
-        self.item_tab = itemtab.ItemTab(sections, make_tree, self.lock, self.open_quest, self.quest_tab.copy_way)
-        sections.add(self.item_tab.frame, text='Items')
+        self.data_tabs, self.player_tabs = ttk.Notebook(sections), ttk.Notebook(sections)
+        sections.add(self.data_tabs, text='Database')
+        sections.add(self.player_tabs, text='Player')
+        data, player = self.data_tabs, self.player_tabs
+        self.quest_tab = quests.QuestTab(data, self.progress, self.quests_changed, make_tree)
+        self.db_tab = dbtab.DatabaseTab(data, make_tree, self.lock)
+        data.add(self.db_tab.frame, text='NPC')
+        data.add(self.quest_tab.frame, text='Quests')
+        self.item_tab = itemtab.ItemTab(data, make_tree, self.lock, self.open_quest, self.quest_tab.copy_way)
+        data.add(self.item_tab.frame, text='Items')
         self.db_tab.copy = self.quest_tab.copy_way
         self.db_tab.open_item = self.quest_tab.catalog.open_item = self.open_item
-        self.fac_tab = factions.FactionTab(sections, make_tree, self.lock, self.open_quest, self.quest_tab.copy_way)
-        sections.add(self.fac_tab.frame, text='Factions')
-        self.aa_tab = aas.AATab(sections, make_tree, self.lock, self.quest_tab.copy_way)
-        sections.add(self.aa_tab.frame, text='AAs')
-        self.raid_tab = raids.RaidTab(sections, make_tree, self.lock, self.quest_tab.copy_way)
-        sections.add(self.raid_tab.frame, text='Raids')
+        self.fac_tab = factions.FactionTab(player, make_tree, self.lock, self.open_quest, self.quest_tab.copy_way)
+        player.add(self.fac_tab.frame, text='Factions')
+        self.aa_tab = aas.AATab(player, make_tree, self.lock, self.quest_tab.copy_way)
+        player.add(self.aa_tab.frame, text='AAs')
+        self.raid_tab = raids.RaidTab(player, make_tree, self.lock, self.quest_tab.copy_way)
+        player.add(self.raid_tab.frame, text='Raids')
         self.fill_tabs = lambda: None   # gives the tab on screen its data; set by _tick
-        sections.bind('<<NotebookTabChanged>>', lambda e: root.after_idle(lambda: self.fill_tabs()))   # not only at the next tick
+        for nb in (sections, data, player):
+            nb.bind('<<NotebookTabChanged>>', lambda e: root.after_idle(lambda: self.fill_tabs()))   # not only at the next tick
         body = ttk.PanedWindow(combat, orient='horizontal')
         body.pack(fill='both', expand=True)
         fr, self.side = make_tree(body, ('Length', 'Kills'), (60, 45), ('Sessions & fights', 235))
@@ -723,8 +734,13 @@ class App:
             how = {'classes': classes, 'skip': al.skip, 'common': al.common,
                    'first': next((t for t in catalog.BY_TITLE if quests.TITLES.get(t, t) == tracked), None)}
             if kind == 'lookup':
+                own = {}
+                if self.recorder:
+                    with self.lock:
+                        own = itemtab.looted(self.db)
                 for item in questalert.linked(name)[:al.MAX]:
-                    al.alert(kind, item, questalert.lookup_rows(item, counts, classes, how['first']))
+                    al.alert(kind, item, questalert.lookup_rows(item, counts, classes, how['first']), source=questalert.sources(
+                        item, own.get(epic.item_key(item), {}).get('src', {}), self.current_zone()))
                 continue
             if kind == 'item':
                 rows = questalert.item_rows(name, counts, **how)
@@ -779,7 +795,7 @@ class App:
         with self.lock:
             mobdb.tag_visit(self.db, self.recorder.visit, 'crawl' if on else None)
             self.db.commit()
-            self.recorder.changes += 1   # redraw the Database tab
+            self.recorder.changes += 1   # redraw the NPC tab
             td = self.timer_data()
         self.timer_ov.update(td)
 
@@ -810,6 +826,28 @@ class App:
         else:
             self.alerts_win = alerts.AlertsWindow(self.root, self.alerts, self.alert_banner(),
                                                   lambda: self.alerts_on.set(self.alerts.s['on']))
+
+    # ---- linked meters ----
+    def link_players(self):
+        if self.link_win and self.link_win.top.winfo_exists():
+            self.link_win.top.lift()
+        else:
+            self.link_win = link.LinkWindow(self.root, self.link)
+
+    def join_link(self, code):
+        self.link.start(code)
+        link.save(code=self.link.code, on=True)
+        if self.link_win:
+            self.link_win.shown = None
+        self.show_link()
+
+    def show_link(self):
+        n = len(self.link.heard)
+        text = 'Link players' if not self.link.on else 'Link: problem' if self.link.failed else f'Linked: {n}'
+        if self.link_btn['text'] != text:
+            self.link_btn.config(text=text)
+        if self.link_win and self.link_win.top.winfo_exists():
+            self.link_win.show()
 
     # ---- big bank window ----
     def set_bank(self, on):
@@ -883,6 +921,13 @@ class App:
         except Exception:
             log.exception('Could not show an alert')
         try:
+            while self.link.invites:
+                who, code = self.link.invites.popleft()
+                self.invite = link.InvitePopup(self.root, who, lambda code=code: self.join_link(code))
+                alerts.play('Message')
+        except Exception:
+            log.exception('Could not show an invite')
+        try:
             self.quest_alerts()
         except Exception:
             log.exception('Could not show a quest alert')
@@ -904,11 +949,13 @@ class App:
 
     def open_item(self, name):
         """Show an item in the Items tab, from any other tab."""
-        self.sections.select(self.item_tab.frame)
+        self.sections.select(self.data_tabs)
+        self.data_tabs.select(self.item_tab.frame)
         self.item_tab.open(name)
 
     def open_quest(self, title):
-        self.sections.select(self.quest_tab.frame)
+        self.sections.select(self.data_tabs)
+        self.data_tabs.select(self.quest_tab.frame)
         self.quest_tab.catalog.open(title)
 
     def bag_counts(self):
@@ -1046,6 +1093,7 @@ class App:
                             if parser.live:
                                 msg = ln[27:].rstrip()
                                 self.alerts.check(msg, parser.last_t)
+                                self.link.check(msg)
                                 if self.quest_al and (seen := questalert.watch(msg)):
                                     self.quest_seen.append(seen)
                         except sqlite3.Error:
@@ -1532,6 +1580,7 @@ class App:
 
     def tick(self):
         try:
+            self.show_link()
             self._tick()
         except Exception:
             log.exception('UI update failed')

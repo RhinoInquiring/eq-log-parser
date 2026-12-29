@@ -86,7 +86,7 @@ class AATab:
     def update(self, p, now):
         """Called every tick; redraws when something changed or a minute passed, if the tab is on screen."""
         stamp = (id(p), len(p.aa_gains), len(p.aa_buys), p.aa_list_t, len(p.aa_list), len(p.used), p.classes, int(now // 60))
-        if not self.frame.winfo_ismapped() or stamp == self.stamp:
+        if not self.frame.winfo_viewable() or stamp == self.stamp:
             return
         self.stamp = stamp
         with self.lock:

@@ -397,7 +397,7 @@ class ItemTab:
     def update(self, db, stamp, bag_stamp, counts, names, where, best, classes):
         """Called every tick; redraws when your bags or loot changed and the tab is on screen."""
         stamp = (db, stamp, bag_stamp, tuple(classes))
-        if not self.frame.winfo_ismapped() or stamp == self.stamp:
+        if not self.frame.winfo_viewable() or stamp == self.stamp:
             return
         self.stamp, self.counts, self.names, self.where, self.classes, self.best = stamp, counts, names, where, list(classes), best
         if db is not None:

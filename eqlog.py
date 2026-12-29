@@ -67,6 +67,10 @@ RE_STANCE = re.compile(r'^You assume an? (.+?) stance\.$')
 RE_INVOKE = re.compile(r'^You begin reciting the (.+?) invocation\.$')   # no 'done' line: this is the switch
 RE_ZONE = re.compile(r'^You have entered (?!an area)(.+?)\.$')
 
+RE_MY_PET = re.compile(r"^(\w+) told you, 'Attacking .+ Master\.'$")
+RE_PET = re.compile(r'^([A-Z]\w+)`s (?:pet|warder|ward|familiar)$')   # 'Galen`s warder'
+FAR = 'Not in your log (linked)'   # what a linked player did too far away, among their abilities
+PET = 'Pet: '   # before what a pet did, in its owner's abilities
 YOU = {'You', 'YOU', 'you', 'yourself', 'Yourself', 'YOUR', 'Your', 'your'}
 SELF = {'himself', 'herself', 'itself'}
 
@@ -79,7 +83,7 @@ def player_from_path(path):
 class Fight:
     __slots__ = ('start', 'end', 'last_dmg', 'last_kill', 'edges', 'heals', 'kills', 'target', 'xp',
                  'misses', 'avoid', 'series', 'sess', 'active', 'stances', 'invokes', 'uncast', 'me_series',
-                 'visit')
+                 'visit', 'mine', 'far')
 
     def __init__(self, t):
         self.start = self.end = self.last_dmg = t
@@ -92,6 +96,8 @@ class Fight:
         self.avoid = {}       # (attacker, defender, outcome) -> count; outcome in AVOID or 'other'
         self.series = {}      # STEP-second bucket -> friendly damage
         self.me_series = {}   # STEP-second bucket -> your own damage (no pets)
+        self.mine = {}        # STEP-second bucket -> damage by you and your pets; what linked meters get
+        self.far = {}         # linked player -> their damage your log did not see; see link.py
         self.kills = []
         self.sess = -1        # index into Parser.sessions
         self.active = None    # combined combat seconds, for a merged session view
@@ -141,6 +147,8 @@ def merge(fights):
             m.misses[k] = m.misses.get(k, 0) + n
         for k, n in f.avoid.items():
             m.avoid[k] = m.avoid.get(k, 0) + n
+        for k, n in f.far.items():
+            m.far[k] = m.far.get(k, 0) + n
     m.active = max(1, m.active)
     return m
 
@@ -159,6 +167,8 @@ class Parser:
         self.me = me
         self.fights, self.sessions = [], []
         self.fight = self.session = None
+        self.my_pets = set()     # names of your pets, past ones too
+        self.linked_pets = {}    # pet -> its owner, a linked player
         self.mob_names = set()   # single-word names seen dying to a friendly
         self.casts = set()       # (caster, spell) seen with a "begins casting" line
         self.lines = 0
@@ -188,7 +198,19 @@ class Parser:
 
     # ponytail: "friendly" = you or any single-word name (players + pets); a single-word
     # name killed by a friendly is a mob. Charmed multi-word pets count as mobs.
+    def owner(self, name):
+        """Whose pet this is, or None. The log does not say it for other players' pets with a name of their own;
+        linked players tell it."""
+        if name in self.my_pets:
+            return self.me
+        if name in self.linked_pets:
+            return self.linked_pets[name]
+        m = '`' in name and RE_PET.match(name)
+        return m[1] if m and self.is_friendly(m[1]) else None
+
     def is_friendly(self, name):
+        if '`' in name and (m := RE_PET.match(name)):
+            return m[1] not in self.mob_names
         return name == self.me or (name[:1].isupper() and ' ' not in name and '`' not in name
                                    and name not in self.mob_names)
 
@@ -235,6 +257,9 @@ class Parser:
             return
         if msg.startswith('You have completed achievement: '):
             self.achieved.add(msg[32:].strip())
+            return
+        if " told you, 'Attacking " in msg and (m := RE_MY_PET.match(msg)):
+            self.my_pets.add(m[1])
             return
         if msg.startswith('Your faction standing'):
             if m := RE_FACTION.match(msg):
@@ -414,6 +439,8 @@ class Parser:
             f.series[k] = f.series.get(k, 0) + n
             if src == self.me:
                 f.me_series[k] = f.me_series.get(k, 0) + n
+            if src == self.me or self.owner(src) == self.me:
+                f.mine[k] = f.mine.get(k, 0) + n
         crit = 1 if mod and 'Critical' in mod else 0
         e = f.edges.get((src, tgt, ability))
         if e is None:
@@ -520,18 +547,21 @@ class Parser:
         return out
 
     def fight_table(self, f):
-        """[(name, damage, dps, pct, healing, taken)] for friendlies, most damage first."""
+        """[(name, damage, dps, pct, healing, taken)] for friendlies, most damage first.
+        A pet's damage and healing are its owner's."""
         fr = self.is_friendly
         rows = {}
         for (s, t, _), e in f.edges.items():
             fs, ft = fr(s), fr(t)
             if fs and not ft:
-                rows.setdefault(s, [0, 0, 0])[0] += e[0]
+                rows.setdefault(self.owner(s) or s, [0, 0, 0])[0] += e[0]
             elif ft and not fs:
                 rows.setdefault(t, [0, 0, 0])[2] += e[0]
         for (s, _, _), h in f.heals.items():
             if fr(s):
-                rows.setdefault(s, [0, 0, 0])[1] += h[0]
+                rows.setdefault(self.owner(s) or s, [0, 0, 0])[1] += h[0]
+        for s, n in f.far.items():
+            rows.setdefault(s, [0, 0, 0])[0] += n
         total = sum(r[0] for r in rows.values()) or 1
         d = f.duration
         return sorted(((n, r[0], r[0] / d, 100 * r[0] / total, r[1], r[2]) for n, r in rows.items()),
@@ -540,7 +570,7 @@ class Parser:
     def is_proc(self, name, ability):
         """A non-melee damage ability `name` never cast is a proc (weapon, buff or AA), unless it is the spell half
         of one of your melee abilities (Reaving Strike from Reave) or a damage shield."""
-        return (ability not in MELEE and not ability.startswith(SHIELD) and (name, ability) not in self.casts
+        return (ability not in MELEE and not ability.startswith(PET) and not ability.startswith(SHIELD) and (name, ability) not in self.casts
                 and not (name == self.me and ability in self.ability_spells()))
 
     def _fr(self):
@@ -558,24 +588,32 @@ class Parser:
         agg, by_tgt, melee = {}, {}, {}
         for (s, t, a), e in f.edges.items():
             if fr(s) and not fr(t):
+                if o := self.owner(s):
+                    s, a = o, PET + a
                 g = agg.setdefault(s, {}).setdefault(a, [0, 0, 0, 0])
                 g[0] += e[0]; g[1] += e[1]; g[3] += e[3]
                 if e[2] > g[2]:
                     g[2] = e[2]
-                by_tgt.setdefault((s, a), []).append((t, e[0], e[1], e[2]))
+                b = by_tgt.setdefault((s, a), {}).setdefault(t, [0, 0, 0])   # two pets can share an ability
+                b[0] += e[0]; b[1] += e[1]; b[2] = max(b[2], e[2])
                 if a in MELEE:
                     melee[s] = melee.get(s, 0) + e[1]
+        far = {n: (FAR, x, 0, 0, 0, 0, None, []) for n, x in f.far.items()}
         heals = {}
         for (s, _, sp), h in f.heals.items():
+            if o := self.owner(s):
+                s, sp = o, PET + sp
             g = heals.setdefault(s, {}).setdefault(sp, [0, 0])
             g[0] += h[0]; g[1] += h[1]
         out = {}
-        for name in agg.keys() | heals.keys():
+        for name in agg.keys() | heals.keys() | far.keys():
             sw = f.misses.get(name, 0) + melee.get(name, 0)
             rows = sorted(((a, g[0], g[1], g[2], 100 * g[3] / g[1], g[0] / g[1],
                             100 * g[1] / sw if sw and self.is_proc(name, a) else None,
-                            sorted(by_tgt[(name, a)], key=lambda x: -x[1])) for a, g in agg.get(name, {}).items()),
+                            sorted(((t, *b) for t, b in by_tgt[(name, a)].items()), key=lambda x: -x[1])) for a, g in agg.get(name, {}).items()),
                           key=lambda x: -x[1])
+            if name in far:
+                rows = sorted(rows + [far[name]], key=lambda x: -x[1])
             rows += sorted((('Heal: ' + sp, g[0], g[1], 0, 0, g[0] / g[1], None, [])
                             for sp, g in heals.get(name, {}).items()), key=lambda x: -x[1])
             out[name] = rows
@@ -678,7 +716,7 @@ class Parser:
         m = merge([f for f in fights if any(mob in k[:2] for k in f.edges)])
         m.edges = {k: e for k, e in m.edges.items() if mob in k[:2]}
         m.avoid = {k: n for k, n in m.avoid.items() if mob in k[:2]}
-        m.misses = {}
+        m.misses, m.far = {}, {}   # linked meters do not say which mob
         for (s, _, _), n in m.avoid.items():
             m.misses[s] = m.misses.get(s, 0) + n
         m.kills = [k for k in m.kills if k == mob]
@@ -770,7 +808,7 @@ class Parser:
 
     def fight_damage(self, f):
         fr = self.is_friendly
-        return sum(e[0] for (s, t, _), e in f.edges.items() if fr(s) and not fr(t))
+        return sum(f.far.values()) + sum(e[0] for (s, t, _), e in f.edges.items() if fr(s) and not fr(t))
 
     def dps_series(self, f):
         """Group DPS per STEP seconds across the fight."""
@@ -992,6 +1030,16 @@ if __name__ == '__main__':
     assert z.visit_span(0, 0)[1] - z.visit_span(0, 0)[0] == 600 and len(z.visit_fights(0, 2)) == 2
     for x in ('has been adjusted by -5', 'could not possibly get any worse', 'could not possibly get any worse', 'has been adjusted by 8'):
         z.feed(f'[Tue Dec 15 19:31:00 2026] Your faction standing with Frogloks of Guk {x}.')
+    # pets count for their owner
+    y = Parser('Hero')
+    for x in ('You have entered Rat Hill.', 'You slash a rat for 10 points of damage.', 'Jobab slashes a rat for 5 points of damage.',
+              'Galen slashes a rat for 7 points of damage.', 'Galen`s warder bites a rat for 4 points of damage.', 'Galen`s pet bites a rat for 2 points of damage.',
+              'A rat bites Jobab for 3 points of damage.', 'Xobab slashes a rat for 1 point of damage.', "Jobab told you, 'Attacking a rat Master.'"):
+        y.feed('[Mon Dec 28 15:57:59 2026] ' + x)
+    got = {r[0]: (r[1], r[5]) for r in y.fight_table(y.fight)}
+    assert got == {'Hero': (15, 0), 'Galen': (13, 0), 'Xobab': (1, 0), 'Jobab': (0, 3)}, got
+    assert [(a[0], a[1], a[6]) for a in y.fight_abilities(y.fight, 'Galen')] == [('slash', 7, None), ('Pet: bite', 6, None)]
+    assert sum(a[1] for a in y.fight_abilities(y.fight, 'Hero')) == 15 and y.my_damage(y.fight) == 10
     z.feed('[Mon Dec 28 15:57:59 2026] You have completed achievement: Collections: Cleric Epic')
     z.feed('[Mon Dec 28 15:57:59 2026] Galen has completed achievement: Get Stupid')
     assert z.achieved == {'Collections: Cleric Epic'}
