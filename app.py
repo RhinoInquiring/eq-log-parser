@@ -27,6 +27,7 @@ import factions
 import itemtab
 import mobdb
 import questalert
+import raids
 import catalog
 import quests
 import resume
@@ -444,7 +445,7 @@ class App:
         self.errs.pack(side='right', padx=(0, 14))
         self.errs.bind('<Button-1>', lambda e: os.startfile(applog.LOG_DIR))
 
-        sections = ttk.Notebook(root, style='Section.TNotebook')   # top level: Combat | Quests | Database | Items | Factions | AAs
+        sections = ttk.Notebook(root, style='Section.TNotebook')   # top level: Combat | Quests | Database | Items | Factions | AAs | Raids
         sections.pack(fill='both', expand=True)
         # app controls sit on the right of the section tab row
         ctl = ttk.Frame(root)
@@ -506,6 +507,8 @@ class App:
         sections.add(self.fac_tab.frame, text='Factions')
         self.aa_tab = aas.AATab(sections, make_tree, self.lock, self.quest_tab.copy_way)
         sections.add(self.aa_tab.frame, text='AAs')
+        self.raid_tab = raids.RaidTab(sections, make_tree, self.lock, self.quest_tab.copy_way)
+        sections.add(self.raid_tab.frame, text='Raids')
         self.fill_tabs = lambda: None   # gives the tab on screen its data; set by _tick
         sections.bind('<<NotebookTabChanged>>', lambda e: root.after_idle(lambda: self.fill_tabs()))   # not only at the next tick
         body = ttk.PanedWindow(combat, orient='horizontal')
@@ -1691,6 +1694,7 @@ class App:
                 if self.recorder and p.live:   # as it is now: the log may have finished loading since the tick
                     self.db_tab.me = p.me
                     self.db_tab.update(self.db, self.recorder.changes)
+                    self.raid_tab.update(self.db, self.recorder.changes, qd['char'], self.exports.raids, self.exports.ach_mtime, now)
                     self.item_tab.update(self.db, self.recorder.loot_changes, stamp, counts, names, where, best, qd['classes'])
             self.fill_tabs = fill_tabs
             fill_tabs()

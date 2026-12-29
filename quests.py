@@ -64,12 +64,13 @@ def achievement_names(q):
 class Exports:
     """The game's achievement and faction exports (/outputfile achievements, /outputfile faction); reread on change.
     achievements: name -> (complete, [objective texts]); factions: name -> standing value in the export;
-    live: the same with the log's changes since; logged: achievements the log says you completed. Both set by the app."""
+    raids: [(zone, [(boss, beaten)])] of the raid achievements; live: the factions with the log's changes since;
+    logged: achievements the log says you completed. Both set by the app."""
 
     def __init__(self, game_dir, name_server):
         self.ach_path = os.path.join(game_dir, f'{name_server}-Achievements.txt')
         self.fac_glob = os.path.join(game_dir, f'{name_server}-*-Factions.txt')   # one per class played
-        self.achievements, self.factions, self.live, self.logged = {}, {}, {}, set()
+        self.achievements, self.factions, self.live, self.logged, self.raids = {}, {}, {}, set(), []
         self.ach_mtime = self.fac_mtime = None
         self._fac_file = None
 
@@ -86,23 +87,29 @@ class Exports:
         try:
             m = os.path.getmtime(self.ach_path)
         except OSError:
-            self.ach_mtime, self.achievements = None, {}
+            self.ach_mtime, self.achievements, self.raids = None, {}, []
             return
         if m == self.ach_mtime:
             return
-        out, cur = {}, None
+        out, cur, raids, raid = {}, None, [], False
         try:
             with open(self.ach_path, encoding='latin-1') as fh:
                 for ln in fh:
                     f = ln.rstrip('\r\n').split('\t')
-                    if len(f) == 2:                       # 'C|I <tab> name'
+                    if len(f) == 1:                       # 'EverQuest: Raids'
+                        raid = f[0].endswith(': Raids')
+                    elif len(f) == 2:                     # 'C|I <tab> name'
                         cur = out[f[1]] = (f[0] == 'C', [])
+                        if raid:
+                            raids.append((f[1].removeprefix('Conqueror of '), []))
                     elif len(f) >= 3 and cur and f[2]:    # 'C|I <tab><tab> objective [<tab> progress]'
                         cur[1].append(f[2])
+                        if raid:
+                            raids[-1][1].append((f[2], f[0] == 'C'))
         except OSError:
             log.exception('Cannot read achievements export %s', self.ach_path)
             return
-        self.ach_mtime, self.achievements = m, out
+        self.ach_mtime, self.achievements, self.raids = m, out, raids
         log.info('Achievements export read: %d achievements, %d complete', len(out), sum(c for c, _ in out.values()))
 
     def _read_factions(self):

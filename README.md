@@ -69,6 +69,10 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   to also see every ability with its text, the ones that have a next rank and what it costs. The game prints no rank numbers, and lists
   a maxed ability just like one you never bought, so a rank shows only when you bought it with the log on. At the level cap the
   log has no XP %, so the XP / hour tile and the overlay's experience card show AAs instead.
+- **Raids tab**: every raid boss by zone, the difficulties you killed it at this week, your kills and the last one. The list comes
+  from `/outputfile achievements` (type it in game once), the kills from your log. "Not killed this week" leaves out what you
+  killed at any difficulty. Only instances count for the week. The log does not say when raid lockouts reset: Tuesday 8:00 AM
+  Pacific is what players report, not confirmed. **Change reset…** sets another day and hour, in your own time.
 - **Factions tab**: your standing with every faction, kept current: the game's export (type `/outputfile faction` in
   game once) plus every change in your log since. Shows what this session gained or lost, per hour, and how far the next
   level is. The quests' faction checks use the same live numbers. Pick a faction to see what raises and lowers it: your own

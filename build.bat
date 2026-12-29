@@ -8,6 +8,7 @@ py -3.13 catalog.py || exit /b 1
 py -3.13 quests.py || exit /b 1
 py -3.13 factions.py || exit /b 1
 py -3.13 aas.py || exit /b 1
+py -3.13 raids.py || exit /b 1
 py -3.13 itemtab.py || exit /b 1
 py -3.13 timers.py || exit /b 1
 py -3.13 alerts.py || exit /b 1
