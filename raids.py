@@ -15,8 +15,9 @@ from overlay import load_cfg, save_cfg
 
 DAY = 86400
 DAYS = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')
-# achievement -> the name it dies under, where they differ
-ALIAS = {'innoruuk': 'innoruuktheprinceofhate', 'queenvelazudizok': 'queenvelazuldizok'}
+# achievement -> the name it dies under, where they differ. The Looters are five mobs: the chest comes with the Scoundrel's death
+ALIAS = {'innoruuk': 'innoruuktheprinceofhate', 'queenvelazudizok': 'queenvelazuldizok',
+         'drolvarglooters': 'drolvargscoundrel'}
 COMMAND = '/outputfile achievements'
 
 
@@ -182,4 +183,5 @@ if __name__ == '__main__':
     assert r[0][1] == [{'name': 'Innoruuk', 'done': True, 'week': {1: 20}, 'n': 3, 'last': 30},
                        {'name': 'Maestro', 'done': False, 'week': {}, 'n': 0, 'last': None}], r
     assert r[1][1][0]['week'] == {} and r[1][1][0]['n'] == 1   # the open world does not count for the week
+    assert table([('Peak', [('Drolvarg Looters', True)])], [(20, 'Drolvarg Scoundrel', 1, 1), (19, 'Drolvarg Mender', 1, 1)], 10)[0][1][0]['week'] == {1: 20}
     print('ok')

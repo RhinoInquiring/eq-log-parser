@@ -17,6 +17,7 @@ MODES = {'open': 'Open world', 'instance': 'Instance', 'crawl': 'Dungeon crawl',
 CHAIN = 90          # s between two named kills of one encounter (Skyfire's dragons die 60-80 s apart)
 NAMED_MAX = 3       # a proper name that dies more often than this in one visit is trash (Di`Zok royal guard)
 REJOIN = 3 * 3600   # s within which zoning back into the same raid / difficulty is the same run (you died)
+LEAVES = {'Venril Sathir': 'take my leave'}   # bosses that go away beaten instead of dying -> words of their goodbye
 ALONE = 8           # s without a sign of a second mob of the same name, before and after a kill, for its stats to count
 ALWAYS_MIN = 3      # visits before "always" is claimed
 
@@ -70,7 +71,16 @@ def connect(path=DB):
     """One connection for the reader thread and the UI; the app only uses it under its lock."""
     db = sqlite3.connect(path, check_same_thread=False)
     db.executescript(SCHEMA)
+    backfill(db)
+    db.commit()
     return db
+
+
+def backfill(db):
+    """Goodbyes recorded before they counted as kills."""
+    for mob, bye in LEAVES.items():
+        db.execute('INSERT INTO kills SELECT visit, t, npc FROM speech s WHERE npc = ? AND instr(text, ?) AND NOT EXISTS '
+                   '(SELECT 1 FROM kills k WHERE k.visit = s.visit AND k.t = s.t AND k.mob = s.npc)', (mob, bye))
 
 
 def version(zone):
@@ -271,6 +281,8 @@ class Recorder:
         """The log does not say why an NPC speaks: it is taken from what happened just before (or, for a threat, after)."""
         npc = clean(RE_ACTING.sub('', npc)).removesuffix("'s corpse")
         k = npc.lower()
+        if npc in LEAVES and LEAVES[npc] in text:
+            self._add('kills', t, npc)   # not _stats: he leaves with health left
         if npc in self.players or npc == self.parser.me or '.' in npc or RE_CHATTER.search(text):
             return
         how = cue = ''
@@ -770,6 +782,16 @@ if __name__ == '__main__':
     assert [(x['text'], x['how'], x['n']) for x in d['a smuggler']['lines']] == [
         ('Time to die, (player).', 'attack', 1), ('Time to die, you.', 'fight', 1), ('Argh!', 'death', 1)], d['a smuggler']
     assert d['old tom']['lines'][0]['text'] == "It's gone!" and d['old tom']['lines'][0]['how'] == '' and d['old tom']['zones'] == {'Dock'}
+
+    # a boss that leaves counts as killed, also in a database written before that
+    db.execute("INSERT INTO speech VALUES (999, 5, 'Venril Sathir', 'fight', '', 'I take my leave.')")
+    rec._speech(p._t, 'Venril Sathir', "ENOUGH!  It's time I take my leave.")
+    rec._speech(p._t, 'Venril Sathir', 'You will not evade me, Hero!')
+    left = lambda: db.execute("SELECT COUNT(*) FROM kills WHERE mob = 'Venril Sathir'").fetchone()[0]
+    assert left() == 1, left()
+    for _ in range(2):
+        backfill(db)
+    assert left() == 2, left()
 
     class V:
         def __init__(self, party): self.party = party

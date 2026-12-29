@@ -71,7 +71,8 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   log has no XP %, so the XP / hour tile and the overlay's experience card show AAs instead.
 - **Player > Raids tab**: every raid boss by zone, the difficulties you killed it at this week, your kills and the last one. The list comes
   from `/outputfile achievements` (type it in game once), the kills from your log. "Not killed this week" leaves out what you
-  killed at any difficulty. Only instances count for the week. The log does not say when raid lockouts reset: Tuesday 8:00 AM
+  killed at any difficulty. Only instances count for the week. Venril Sathir leaves instead of
+  dying, which counts as a kill; the Drolvarg Looters count when the Scoundrel falls, as that is when their chest appears. The log does not say when raid lockouts reset: Tuesday 8:00 AM
   Pacific is what players report, not confirmed. **Change reset…** sets another day and hour, in your own time.
 - **Player > Factions tab**: your standing with every faction, kept current: the game's export (type `/outputfile faction` in
   game once) plus every change in your log since. Shows what this session gained or lost, per hour, and how far the next
