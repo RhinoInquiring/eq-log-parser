@@ -79,10 +79,10 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   level is. The quests' faction checks use the same live numbers. Pick a faction to see what raises and lowers it: your own
   kills and hand-ins with the real points each gave, then the quests and mobs the wiki lists, by zone, with their /way.
   The wiki's own point values do not match this game, so only its up or down is shown. Find also takes a mob's name.
-- **Big bank window** (**Bank** menu, off until you turn it on): all your bank bags in one resizable window, from
-  [EQ Legends Big Bank](https://github.com/RhinoInquiring/eq-legends-big-bank), for the skins `default`, `default_light` and
-  `default_modern`. The app installs it, so you need no download from there, and the menu can put the original window back.
-  While it is on, the app looks after it:
+- **Big bank window** (**Bank** menu > **Install the big bank window…**): all your bank bags in one resizable window, from
+  [EQ Legends Big Bank](https://github.com/RhinoInquiring/eq-legends-big-bank), for the themes `default`, `default_light` and
+  `default_modern`. Tick the ones you want, or **All themes**; untick one to put its original window back. The app installs it, so
+  you need no download from there. While **Keep it fitted to my bags** is on, the app looks after it:
   - **Your bags**: it refits the window each time you type `/outputfile inventory`. Load your skin again to see it. As one
     in-game hotkey: `/outputfile inventory`, `/pause 40`, `/loadskin default 1`.
   - **The launcher**: the game's launcher can restore the original bank window of `default` and `default_modern` when it
@@ -106,9 +106,10 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   get a tell, /con a rare creature, or a respawn timer runs out. Optional: resists, interrupts, buffs fading, and any
   text of your own. **Customize alerts…** picks which, their sounds and where the banner sits.
 - **Quest alerts** (Overlays → Quest alerts, off at first): a small window that only shows up when you /con a mob that
-  starts a quest or drops something one needs, or loot an item a quest wants. It says which quest and why; click it to
+  starts a quest, drops something one needs or is named in one of its steps, or loot an item a quest wants. It says which quest and why; click it to
   open the quest, or its buttons for the wiki page and an Allakhazam search
-  (the mob or item has them too). Only quests your classes can do, and not for items you already have enough of or quests you completed: the app
+  (the mob or item has them too). A mob also shows quests of other classes, last and with the class; right-click the alert to leave those out. Loot alerts are
+  only for quests your classes can do. Not for items you already have enough of or quests you completed: the app
   knows from your achievements (the log, or /outputfile achievements), or you say so with **Mark as completed** in the
   Quests tab or a right-click on the alert. Right-click it for the
   sound, how long it stays, common items (left out at first), or to stop alerts for one quest.

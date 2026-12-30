@@ -4,9 +4,12 @@ it back when the game launcher has undone it (it restores the files of default a
 one_bank.py started as the script of https://github.com/RhinoInquiring/eq-legends-big-bank. This copy is newer: it also sizes
 the window by resolution and survives the launcher, so do not overwrite it with the one from there.
 """
+import re
 import threading
 import time
+import tkinter as tk
 from pathlib import Path
+from tkinter import ttk
 
 import one_bank
 from applog import log
@@ -49,14 +52,105 @@ def look(game):
     return [(p, p.stat().st_mtime_ns, p.stat().st_size) if p.is_file() else p for p in (inv, *undone)]
 
 
-def install(game, px='auto'):
-    """Put the big bank into the stock skins; each original stays beside it as EQUI_BankWnd.xml.stock."""
-    fit(game, px, installed=one_bank.SKINS, bags='joined')
+def install(game, px='auto', skins=one_bank.SKINS):
+    """Put the big bank into these skins; each original stays beside it as EQUI_BankWnd.xml.stock."""
+    fit(game, px, installed=skins, bags=None if installed(game) else 'joined')   # None: the layout it has now
 
 
-def restore(game):
-    for skin in installed(game):
-        one_bank.remove(Path(game) / 'uifiles', skin)
+def restore(game, skins=one_bank.SKINS):
+    with LOCK:
+        for skin in installed(game):
+            if skin in skins:
+                one_bank.remove(Path(game) / 'uifiles', skin)
+
+
+def choose(game, px, skins):
+    """Have the big bank in exactly these skins, and the original bank window in the others."""
+    if new := [s for s in skins if s not in installed(game)]:   # first: if this fails, nothing has changed
+        install(game, px, new)
+    restore(game, [s for s in one_bank.SKINS if s not in skins])
+
+
+def last_skin(game, char):
+    """The skin this character (name_server) last saved, or None."""
+    files = sorted(Path(game).glob(f'UI_{char}*.ini'), key=lambda p: p.stat().st_mtime, reverse=True)
+    m = files and re.search(r'^UISkin=(\S+)', files[0].read_text('utf-8', 'replace'), re.M | re.I)
+    return m[1].lower() if m else None
+
+
+class BankWindow:
+    """Pick the skins that get the big bank window."""
+
+    def __init__(self, app, char, copy):
+        """char: name_server; copy(command, button) puts it on the clipboard."""
+        self.app = app
+        self.top = t = tk.Toplevel(app.root, bg='#1b1d23')
+        t.title('Big bank window')
+        t.resizable(False, False)
+        b = ttk.Frame(t, padding=16)
+        b.pack()
+        ttk.Label(b, text='All your bank bags in one window. Tick the themes you want it in.\n'
+                  'Untick one to put its original bank window back.', justify='left').pack(anchor='w')
+        grid = ttk.Frame(b)
+        grid.pack(fill='x', pady=12)
+        grid.columnconfigure(1, weight=1)
+        have, mine = installed(app.game_dir), last_skin(app.game_dir, char)
+        self.picked, self.rows = {}, {}
+        self.all = tk.BooleanVar()
+        ttk.Checkbutton(grid, text='All themes', variable=self.all, command=self.pick_all).grid(row=0, column=0, sticky='w', pady=(0, 6))
+        for i, skin in enumerate(one_bank.SKINS, 1):
+            v = self.picked[skin] = tk.BooleanVar(value=skin in have or not have and skin == mine)
+            ttk.Checkbutton(grid, text=skin + ('  (you used this one last)' if skin == mine else ''), variable=v,
+                            command=self.count).grid(row=i, column=0, sticky='w', padx=(18, 0), pady=2)
+            state = ttk.Label(grid, foreground='#7fc98f')
+            state.grid(row=i, column=1, sticky='w', padx=14)
+            button = ttk.Button(grid, text=f'Copy /loadskin {skin} 1')
+            button.config(command=lambda c=f'/loadskin {skin} 1', b=button: copy(c, b))
+            button.grid(row=i, column=2, sticky='ew', pady=2)
+            self.rows[skin] = state
+        self.hint = ttk.Label(b, foreground='#8a909c', wraplength=460, justify='left')
+        self.hint.pack(anchor='w')
+        row = ttk.Frame(b)
+        row.pack(anchor='w', pady=(12, 0))
+        ttk.Button(row, text='Apply', command=self.apply).pack(side='left')
+        ttk.Button(row, text='Close', command=t.destroy).pack(side='left', padx=6)
+        if not one_bank.newest(Path(app.game_dir)):
+            cmd = ttk.Button(row, text='Copy /outputfile inventory')
+            cmd.config(command=lambda: copy('/outputfile inventory', cmd))
+            cmd.pack(side='left')
+            self.hint.config(text='First type /outputfile inventory in game: the window is built for the bags you have.')
+        self.count()
+        self.show()
+
+    def pick_all(self):
+        for v in self.picked.values():
+            v.set(self.all.get())
+
+    def count(self):
+        self.all.set(all(v.get() for v in self.picked.values()))
+
+    def show(self):
+        have = installed(self.app.game_dir)
+        for skin, state in self.rows.items():
+            state.config(text='installed' if skin in have else '')
+
+    def apply(self):
+        game, skins = self.app.game_dir, [s for s, v in self.picked.items() if v.get()]
+        before = installed(game)
+        try:
+            choose(game, self.app.bank_px(), skins)
+        except PROBLEMS as e:
+            log.warning('Big bank not changed: %s', e)
+            text = f'Not done. {e}'
+        else:
+            if bool(skins) != bool(before):
+                self.app.set_bank(bool(skins))
+            text = ('No change.' if skins == before else 'Done. In game, load your theme again with its command above.' if skins else
+                    'Done. The original bank window is back: load your theme again in game.')
+            if skins and skins != before:
+                text += '\nAfter changing a bank bag, type /outputfile inventory, wait a few seconds, then load the theme again.'
+        self.hint.config(text=text)
+        self.show()
 
 
 class Watch:
@@ -150,6 +244,13 @@ if __name__ == '__main__':
         assert px() == 40
         fit(game, 30)
         assert px() == 30
+        choose(game, 30, ['default_light'])   # the others get their original back
+        assert installed(game) == ['default_light'] and window.read_text() == stock
+        choose(game, 30, ['default', 'default_light'])
+        assert installed(game) == ['default', 'default_light'] and one_bank.JOINED in window.read_text()
+        assert last_skin(game, 'Hero_x') is None
+        (game / 'UI_Hero_x_LO1.ini').write_text('[Main]\nUISkin=Default_Modern\n')
+        assert last_skin(game, 'Hero_x') == 'default_modern'
         w.halt()
         inv.write_text(bank(30))
         time.sleep(1.5)

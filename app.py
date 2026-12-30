@@ -423,7 +423,7 @@ class App:
         self.timer_ov = self.boss_ov = self.alerts_win = self.quest_al = None
         self.quest_seen = deque(maxlen=20)   # questalert.watch() of new lines, for poll_alerts
         self.alerts = alerts.Alerts()
-        self.bank, self.game_dir = bankui.Watch(), ''
+        self.bank, self.bank_win, self.game_dir = bankui.Watch(), None, ''
         self.db = self.recorder = None   # mob database; None if its file cannot be used
         try:
             self.db = mobdb.connect()
@@ -474,13 +474,12 @@ class App:
         self.bank_on = tk.BooleanVar(value=load_cfg().get('bank_watch', False))
         bk = ttk.Menubutton(ctl, text='Bank')
         m = tk.Menu(bk, tearoff=0)
-        m.add_checkbutton(label='Keep the big bank window fitted to my bags', variable=self.bank_on, command=self.toggle_bank)
+        m.add_command(label='Install the big bank window…', command=self.choose_bank)
+        m.add_checkbutton(label='Keep it fitted to my bags', variable=self.bank_on, command=self.toggle_bank)
         m.add_separator()
         self.bank_size = tk.StringVar(value='auto')   # load() sets the real one, it needs the game folder
         for value, label in (('auto', 'Slot size: auto, from your resolution'), ('30', 'Slot size: 30 pixels'), ('40', 'Slot size: 40 pixels')):
             m.add_radiobutton(label=label, value=value, variable=self.bank_size, command=self.resize_bank)
-        m.add_separator()
-        m.add_command(label='Put the original bank window back', command=self.restore_bank)
         bk['menu'] = m
         bk.pack(side='left', padx=(6, 0))
         self.link, self.link_win = link.Link(self), None
@@ -752,7 +751,7 @@ class App:
                 if self.recorder:
                     with self.lock:
                         own = [r[0] for r in self.db.execute('SELECT DISTINCT item FROM loot WHERE src=? COLLATE NOCASE', (name,))]
-                rows = questalert.mob_rows(name, self.current_zone(), counts, own=own, **how)
+                rows = questalert.mob_rows(name, self.current_zone(), counts, own=own, others=al.others, **how)
             al.alert(kind, name, rows)
         if al:
             al.tick()
@@ -904,37 +903,20 @@ class App:
                 messagebox.showerror('Big bank window', f'Not resized. {e}')
 
     def toggle_bank(self):
-        on, title = self.bank_on.get(), 'Big bank window'
-        if on and not bankui.usable(self.game_dir):
-            on = False
-            messagebox.showinfo(title, "Open a log from the game's own Logs folder first, so that the game is found.")
-        elif on and not bankui.installed(self.game_dir):
-            on = messagebox.askyesno(title, 'This shows all your bank bags in one window. It replaces the bank window of the skins '
-                                     'default, default_light and default_modern. The originals are kept, and '
-                                     '"Put the original bank window back" in this menu undoes it.\n\nInstall it?')
-            if on:
-                try:
-                    bankui.install(self.game_dir, self.bank_px())
-                    messagebox.showinfo(title, 'Installed. In game, type /loadskin default 1 (or the name of your skin).\n\n'
-                                        'After changing a bank bag, type /outputfile inventory, wait a few seconds, then load the skin again.')
-                except bankui.PROBLEMS as e:
-                    on = False
-                    log.warning('Big bank not installed: %s', e)
-                    messagebox.showerror(title, f'Not installed. {e}')
-        self.set_bank(on)
+        on = self.bank_on.get()
+        if on and not (bankui.usable(self.game_dir) and bankui.installed(self.game_dir)):
+            self.bank_on.set(False)
+            self.choose_bank()   # installing turns it on
+        else:
+            self.set_bank(on)
 
-    def restore_bank(self):
-        title = 'Big bank window'
-        if not bankui.installed(self.game_dir):
-            messagebox.showinfo(title, 'The original bank window is already in place.')
-        elif messagebox.askyesno(title, 'Put the original bank window back in every skin and stop refitting?'):
-            self.set_bank(False)
-            try:
-                bankui.restore(self.game_dir)
-                messagebox.showinfo(title, 'Done. In game, type /loadskin default 1 (or the name of your skin).')
-            except bankui.PROBLEMS as e:
-                log.warning('Original bank window not restored: %s', e)
-                messagebox.showerror(title, str(e))
+    def choose_bank(self):
+        if self.bank_win and self.bank_win.top.winfo_exists():
+            self.bank_win.top.lift()
+        elif not bankui.usable(self.game_dir):
+            messagebox.showinfo('Big bank window', "Open a log from the game's own Logs folder first, so that the game is found.")
+        else:
+            self.bank_win = bankui.BankWindow(self, os.path.basename(self.path)[6:-4], self.quest_tab.copy_way)
 
     def alert_banner(self):
         self.alert_bar = getattr(self, 'alert_bar', None) or alerts.Banner(self.root, self.alerts)

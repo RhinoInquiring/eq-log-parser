@@ -17,7 +17,7 @@ from overlay import (ACCENT, BG, BOLD, CARD, DIM, FG, FONT, HEAD, HEAD_BG, HEAL,
 
 COMMON = 10      # an item that more kinds of mob drop than this (Bone Chips, Star Ruby) says nothing about the mob
 QUIET = 600      # s before the same mob is shown again
-STARTS, DROPS, LOOT, GIVES, NAMED = 'starts', 'drops', 'loot', 'gives', 'named'
+STARTS, DROPS, STEP, LOOT, GIVES, NAMED = 'starts', 'drops', 'step', 'loot', 'gives', 'named'
 
 
 def watch(msg):
@@ -68,6 +68,32 @@ def index():
     return drops, givers, {k: len(v) for k, v in kinds.items()}
 
 
+@cache
+def _steps():
+    """[(quest, [its steps], {names of the NPCs you say something to})]."""
+    return [(q, [s[0].replace('`', "'") for p in q['parts'] for s in p['steps']], {who.replace('`', "'").lower() for who, _ in q['say']})
+            for q in catalog.CATALOG if q['parts'] or q['say']]
+
+
+@cache
+def named_in(mob):
+    """[(quest, the first step that names this mob, '' if you only talk to it)]."""
+    name = mob.replace('`', "'")
+    bare = re.sub(r'^(an?|the) ', '', name, flags=re.I)
+    if ' ' in bare:
+        step = re.compile(rf'(?<![\w\']){re.escape(bare)}(?!\w)', re.I)
+    elif bare == name and name[:1].isupper():   # one word: a player can be called Deep, and there is a Timorous Deep
+        step = re.compile(rf'\b(?i:kill|slay|to|from|spawns?|find|hail|off|of|attack|give|or) {re.escape(bare)}(?!\w|\'| [A-Z])')
+    else:   # 'a skeleton' says nothing
+        step = re.compile(r'(?!)')
+    out = []
+    for q, steps, talk in _steps():
+        line = next((s for s in steps if step.search(s)), None)
+        if line or name.lower() in talk:
+            out.append((q, line or ''))
+    return out
+
+
 def _uses(item, counts, classes, skip, common):
     """[(quest, how many it needs)] an item is handed in for, without the quests you hold enough of it for."""
     key = item_key(item)
@@ -79,11 +105,14 @@ def _uses(item, counts, classes, skip, common):
 
 def _order(rows, classes, first):
     """Your tracked quest, then the ones for your classes."""
-    return sorted(rows, key=lambda r: (r['quest'] != first, catalog.class_rank(catalog.BY_TITLE[r['quest']], classes)))
+    q = lambda r: catalog.BY_TITLE[r['quest']]
+    return sorted(rows, key=lambda r: (r['quest'] != first, not catalog.can_do(q(r), classes), catalog.class_rank(q(r), classes)))
 
 
-def mob_rows(mob, zone, counts, classes=(), skip=(), own=(), common=False, first=None):
-    """[{'quest', 'kind', 'item', 'need', 'held', 'where'}] for a mob you /con. own = items your log says it dropped."""
+def mob_rows(mob, zone, counts, classes=(), skip=(), own=(), common=False, first=None, others=False):
+    """[{'quest', 'kind', 'item', 'need', 'held', 'where'}] for a mob you /con. own = items your log says it dropped.
+    others: quests of classes you do not have too, last and with 'for' = whose they are."""
+    mine, classes = classes, () if others else classes
     drops, givers, _ = index()
     here, k, rows = catalog.zone_keys(zone or ''), mob.lower(), []
     for q in givers.get(k, ()):
@@ -95,7 +124,16 @@ def mob_rows(mob, zone, counts, classes=(), skip=(), own=(), common=False, first
     for key, name in items.items():
         for q, n in _uses(name, counts, classes, skip, common):
             rows.append({'quest': q['name'], 'kind': DROPS, 'item': name, 'need': n, 'held': counts.get(key, 0), 'where': ''})
-    return _order(rows, classes, first)
+    trash = not re.search(r' (?!of |the |from )[A-Z]', re.sub('^(An?|The) ', '', mob, flags=re.I)) and ' ' in mob   # a kind of mob, not a name
+    have = {r['quest'] for r in rows}
+    for q, line in named_in(mob):
+        if q['name'] not in have and q['name'] not in skip and catalog.can_do(q, classes) and (
+                not trash or not here or here & q['at'] or 'various' in q['at']):
+            rows.append({'quest': q['name'], 'kind': STEP, 'item': '', 'need': 0, 'held': 0, 'where': line})
+    for r in rows:
+        if not catalog.can_do(q := catalog.BY_TITLE[r['quest']], mine):
+            r['for'] = q['who'] if len(q['who']) <= 24 else 'Other classes'
+    return _order(rows, mine, first)
 
 
 def _where(q):
@@ -157,8 +195,12 @@ def text(r):
     """The line under a quest's name."""
     if r.get('over'):
         return '✓ Completed  ·  ' + text({**r, 'over': False})
+    if r.get('for'):
+        return f'{r["for"]}  ·  ' + text({**r, 'for': ''})
     if r['kind'] == STARTS:
         return 'Starts this quest'
+    if r['kind'] == STEP:
+        return r['where'] or 'You talk to them for this quest'
     if r['kind'] == GIVES:
         return 'You get it from this quest'
     if r['kind'] == NAMED:
@@ -205,12 +247,13 @@ class QuestAlert(Overlay):
         self.alpha, self.auto = cfg.get('alpha', 0.92), True
         self.seconds, self.sound = cfg.get('seconds', 12), cfg.get('sound', 'Notify')
         self.mobs, self.items, self.common = cfg.get('mobs', True), cfg.get('items', True), cfg.get('common', False)
+        self.others = cfg.get('others', True)        # mobs: quests of classes you do not have too
         self.finished = cfg.get('finished', False)   # alerts for quests you completed too
         self.skip = list(cfg.get('skip', ()))   # quests you do not want alerts for
 
     def _state(self):
         return {'seconds': self.seconds, 'sound': self.sound, 'mobs': self.mobs, 'items': self.items, 'common': self.common,
-                'finished': self.finished, 'skip': self.skip}
+                'others': self.others, 'finished': self.finished, 'skip': self.skip}
 
     def _set(self, **kw):
         for k, v in kw.items():
@@ -320,6 +363,7 @@ class QuestAlert(Overlay):
         m.add_command(label=tick(self.mobs, 'Mobs you /con'), command=lambda: self._set(mobs=not self.mobs))
         m.add_command(label=tick(self.items, 'Items you loot'), command=lambda: self._set(items=not self.items))
         m.add_command(label=tick(self.common, 'Common items too (Bone Chips, gems…)'), command=lambda: self._set(common=not self.common))
+        m.add_command(label=tick(self.others, 'Mobs: quests of other classes too'), command=lambda: self._set(others=not self.others))
         m.add_command(label=tick(self.finished, 'Quests you completed too'), command=lambda: self._set(finished=not self.finished))
         if self.skip:
             m.add_command(label=f'Bring back alerts for {len(self.skip)} quest{"s" * (len(self.skip) != 1)} you turned off', command=lambda: self._set(skip=[]))
@@ -413,9 +457,15 @@ if __name__ == '__main__':
     assert (KEY, DROPS, 'Blackened Crystal Heart') in got, got
     assert not any(r['item'] == 'Blackened Crystal Heart' for r in mob_rows('Drusella Sathir', next(iter(zone)), {'blackened crystal heart': 1}))   # you have it
     assert KEY not in [r['quest'] for r in mob_rows('Drusella Sathir', next(iter(zone)), {}, skip=[KEY])]
-    assert mob_rows('Drusella Sathir', 'Halas', {}) == []   # a mob of that name in another zone
+    assert not [r for r in mob_rows('Drusella Sathir', 'Halas', {}) if r['kind'] == DROPS]   # a mob of that name in another zone
     assert mob_rows('Drusella Sathir', next(iter(zone)), {}, first=KEY)[0]['quest'] == KEY
     assert mob_rows('skeletal champion', SEB, {}) == [] != mob_rows('skeletal champion', SEB, {}, common=True)
+    # named in a step, without starting the quest or dropping a thing for it
+    got = mob_rows('Natasha Whitewater', 'Timorous Deep', {}, ['Cleric'])
+    assert [(r['quest'], r['kind']) for r in got] == [('Cleric Epic Quest', STEP)] and 'Natasha' in text(got[0]) and 'for' not in got[0], got
+    assert mob_rows('Natasha Whitewater', 'Timorous Deep', {}, ['Monk']) == []
+    assert text(mob_rows('Natasha Whitewater', 'Timorous Deep', {}, ['Monk'], others=True)[0]).startswith('Cleric  ·  ')
+    assert named_in('Deep') == named_in('Galen') == [] == mob_rows('a skeleton', SEB, {})
     assert mob_rows('Basher Nanrum', 'Grobb', {})[0]['kind'] == STARTS
     assert [r['item'] for r in mob_rows('a made up mob', SEB, {}, own=['Left Goblin Ear'])] and mob_rows('a made up mob', SEB, {}, own=['Rusty Dagger']) == []
     ear = next(n for q, n in catalog.USES['left goblin ear'] if n)
