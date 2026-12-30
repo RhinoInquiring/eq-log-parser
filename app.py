@@ -218,11 +218,11 @@ class Breakdown:
                       values=(f'{total:,}', f'{total / dur:,.0f}', f'{100 * total / dmg:.0f}' if dmg else '',
                               hits, f'{mx:,}', f'{crit:.0f}', f'{avg:,.0f}',
                               '' if proc is None else f'{proc:.1f}', '', ''))
-            if len(targets) > 1:
+            if len(targets) > 1 or targets and not hits:   # no hits = a linked player's, which says only this
                 self._later(aid, is_open, lambda aid=aid, total=total, targets=targets: [
                     tv.insert(aid, 'end', text='   ' + tgt, tags=('target',), values=(
                         f'{t_total:,}', '', f'{100 * t_total / total:.0f}', t_hits, f'{t_max:,}', '',
-                        f'{t_total / t_hits:,.0f}', '', '', '')) for tgt, t_total, t_hits, t_max in targets])
+                        f'{t_total / t_hits:,.0f}' if t_hits else '', '', '', '')) for tgt, t_total, t_hits, t_max in targets])
 
 
 class PlayerReview:
@@ -878,6 +878,10 @@ class App:
             self.link_win.shown = None
         self.show_link()
 
+    def answer_run(self, run, who, yes):
+        with self.lock:
+            self.link.answer(run, who, yes)
+
     def show_link(self):
         n = len(self.link.heard)
         text = 'Link players' if not self.link.on else 'Link: problem' if self.link.failed else f'Linked: {n}'
@@ -943,10 +947,19 @@ class App:
         try:
             while self.link.invites:
                 who, code = self.link.invites.popleft()
-                self.invite = link.InvitePopup(self.root, who, lambda code=code: self.join_link(code))
+                self.invite = link.invite_popup(self.root, who, lambda code=code: self.join_link(code))
                 alerts.play('Message')
         except Exception:
             log.exception('Could not show an invite')
+        try:
+            if self.link.on:
+                with self.lock:
+                    ask = self.link.question()
+                if ask:
+                    self.run_ask = link.run_popup(self.root, ask[0][0], ask[1], lambda yes, ask=ask: self.answer_run(*ask, yes))
+                    alerts.play('Message')
+        except Exception:
+            log.exception('Could not ask about the run')
         try:
             self.quest_alerts()
         except Exception:
@@ -1550,7 +1563,7 @@ class App:
         over = p.overheal(f, player)
         inc, out = p.avoidance(f, player), p.avoidance(f, player, False)
         taken = p.damage_taken(f, player)
-        n_fights = len(fights) if not mob else sum(1 for x in fights if any(mob in k[:2] for k in x.edges))
+        n_fights = len(fights) if not mob else sum(1 for x in fights if p.has_mob(x, mob))
         where = {'live': 'current fight', 'cur': 'current session', 'all': 'all sessions',
                  's': 'selected session', 'f': 'selected fight', 'v': 'selected zone visit', 'z': 'selected zone',
                  'zones': 'all sessions'}[self.view[0]]

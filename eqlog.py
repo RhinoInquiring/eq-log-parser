@@ -2,12 +2,14 @@
 import os
 import re
 from bisect import bisect_left, bisect_right
+from collections import deque
 from datetime import datetime
 
 FIGHT_GAP = 10       # out-of-combat countdown: fight ends 10 s after the last mob dies with no new damage
 FIGHT_TIMEOUT = 30   # no kill since the last damage (mob fled, you ran): end after this much quiet
 SESSION_GAP = 1800   # seconds without any log line that ends a session
 CAST_LAND = 4        # your spell hit within this many s of beginning to cast it is that cast (they land in 0-3 s)
+RUN_BACK = 3 * 3600  # back in the same zone within this many s = the same run of it
 STEP = 5             # seconds per point in the DPS-over-time series
 
 MONTHS = {m: i for i, m in enumerate(
@@ -67,6 +69,9 @@ RE_STANCE = re.compile(r'^You assume an? (.+?) stance\.$')
 RE_INVOKE = re.compile(r'^You begin reciting the (.+?) invocation\.$')   # no 'done' line: this is the switch
 RE_ZONE = re.compile(r'^You have entered (?!an area)(.+?)\.$')
 
+RE_INSTANCE = re.compile(r'^(?:Player \S+ creating instance (.+?) (\d+)|(\S+) has been added to (.+?))\.$')
+VERSION = re.compile(r'(?: - (?:Solo|Group))?(?: \d+ \(\w+\))?$')   # what a raid, crawl or difficulty adds to a zone's name
+
 RE_MY_PET = re.compile(r"^(\w+) told you, 'Attacking .+ Master\.'$")
 RE_PET = re.compile(r'^([A-Z]\w+)`s (?:pet|warder|ward|familiar)$')   # 'Galen`s warder'
 FAR = 'Not in your log (linked)'   # what a linked player did too far away, among their abilities
@@ -83,7 +88,7 @@ def player_from_path(path):
 class Fight:
     __slots__ = ('start', 'end', 'last_dmg', 'last_kill', 'edges', 'heals', 'kills', 'target', 'xp',
                  'misses', 'avoid', 'series', 'sess', 'active', 'stances', 'invokes', 'uncast', 'me_series',
-                 'visit', 'mine', 'far')
+                 'visit', 'mine', 'far', 'run')
 
     def __init__(self, t):
         self.start = self.end = self.last_dmg = t
@@ -96,8 +101,9 @@ class Fight:
         self.avoid = {}       # (attacker, defender, outcome) -> count; outcome in AVOID or 'other'
         self.series = {}      # STEP-second bucket -> friendly damage
         self.me_series = {}   # STEP-second bucket -> your own damage (no pets)
-        self.mine = {}        # STEP-second bucket -> damage by you and your pets; what linked meters get
-        self.far = {}         # linked player -> their damage your log did not see; see link.py
+        self.mine = {}        # (STEP-second bucket, mob) -> damage by you and your pets; what linked meters get
+        self.far = {}         # (linked player, mob or '') -> their damage your log did not see; see link.py
+        self.run = None       # Parser.run as this fight began
         self.kills = []
         self.sess = -1        # index into Parser.sessions
         self.active = None    # combined combat seconds, for a merged session view
@@ -169,6 +175,9 @@ class Parser:
         self.fight = self.session = None
         self.my_pets = set()     # names of your pets, past ones too
         self.linked_pets = {}    # pet -> its owner, a linked player
+        self.run = None          # the zone you are in as (zone, entered at, raid / crawl / instance?, instance number or '')
+        self._made, self._left, self._relog = {}, {}, False   # zone an instance was made for -> number; zone -> (run, when you left)
+        self.died = deque(maxlen=80)   # (t, mob) of kills
         self.mob_names = set()   # single-word names seen dying to a friendly
         self.casts = set()       # (caster, spell) seen with a "begins casting" line
         self.lines = 0
@@ -243,6 +252,7 @@ class Parser:
         s = self.session
         if s is None or t - s.end > SESSION_GAP or msg.startswith('Welcome to EverQuest'):
             self._close_fight()
+            self._relog = self._relog or msg.startswith('Welcome to EverQuest')
             s = self.session = Session(t)
             self.sessions.append(s)
             if self.zone:
@@ -375,14 +385,37 @@ class Parser:
             if m := RE_INVOKE.match(msg):
                 self.invocation = m[1].capitalize()
                 self._setup('invokes', self.invocation, t)
+        elif ' been added to ' in msg or ' creating instance ' in msg:
+            m = RE_INSTANCE.match(msg)
+            if m and (m[1] or m[3] == self.me):
+                base = m[1] or VERSION.sub('', m[4])
+                self._made[base] = m[2] or ''
+                self._left = {z: v for z, v in self._left.items() if VERSION.sub('', z) != base}
         elif msg.startswith('You have entered '):
             self._offers = []
             if m := RE_ZONE.match(msg):
+                self._enter(t, m[1])
                 self.zone = m[1]
                 if not s.zones or s.zones[-1] != m[1]:
                     s.zones.append(m[1])
                 if not s.visits or s.visits[-1][0] != m[1]:   # same zone again (death, /camp) = same visit
                     s.visits.append([m[1], t])
+
+    def _enter(self, t, zone):
+        """Which run of the zone this is: a new one, or the one you were in before (you died, or logged out)."""
+        old, back, self._relog = self.run, self._relog, False
+        base = VERSION.sub('', zone)
+        made = self._made.pop(base, None)
+        if old:
+            self._left[old[0]] = old, t
+        if made is None:
+            if old and old[0] == zone:   # the same name twice is the open world <-> a normal instance, unless you logged in
+                if back or base != zone:
+                    return
+            elif zone in self._left and t - self._left[zone][1] < RUN_BACK:
+                self.run = self._left[zone][0]
+                return
+        self.run = zone, t, base != zone or made is not None, made or ''
 
     def _aa_buy(self, t, name, rank, cost):
         self.aa_buys.append((t, name, rank, cost))
@@ -430,6 +463,7 @@ class Parser:
             f = self.fight = Fight(t)
             f.sess = len(self.sessions) - 1
             f.visit = len(self.sessions[-1].visits) - 1
+            f.run = self.run
             f.stances = [self.stance] if self.stance else []
             f.invokes = [self.invocation] if self.invocation else []
         f.end = f.last_dmg = t
@@ -440,7 +474,7 @@ class Parser:
             if src == self.me:
                 f.me_series[k] = f.me_series.get(k, 0) + n
             if src == self.me or self.owner(src) == self.me:
-                f.mine[k] = f.mine.get(k, 0) + n
+                f.mine[k, tgt] = f.mine.get((k, tgt), 0) + n
         crit = 1 if mod and 'Critical' in mod else 0
         e = f.edges.get((src, tgt, ability))
         if e is None:
@@ -504,6 +538,7 @@ class Parser:
         if ' ' not in victim and victim != self.me:
             self.mob_names.add(victim)
         self.session.kills += 1
+        self.died.append((t, victim))
         f = self.fight
         if f and not f.over(t):
             f.kills.append(victim)
@@ -560,7 +595,7 @@ class Parser:
         for (s, _, _), h in f.heals.items():
             if fr(s):
                 rows.setdefault(self.owner(s) or s, [0, 0, 0])[1] += h[0]
-        for s, n in f.far.items():
+        for (s, _), n in f.far.items():
             rows.setdefault(s, [0, 0, 0])[0] += n
         total = sum(r[0] for r in rows.values()) or 1
         d = f.duration
@@ -598,7 +633,10 @@ class Parser:
                 b[0] += e[0]; b[1] += e[1]; b[2] = max(b[2], e[2])
                 if a in MELEE:
                     melee[s] = melee.get(s, 0) + e[1]
-        far = {n: (FAR, x, 0, 0, 0, 0, None, []) for n, x in f.far.items()}
+        far = {}
+        for (n, mob), x in f.far.items():
+            far.setdefault(n, []).append((mob or 'Mob not known', x, 0, 0))
+        far = {n: (FAR, sum(x[1] for x in r), 0, 0, 0, 0, None, sorted(r, key=lambda x: -x[1])) for n, r in far.items()}
         heals = {}
         for (s, _, sp), h in f.heals.items():
             if o := self.owner(s):
@@ -708,15 +746,23 @@ class Parser:
                 dmg[t] = dmg.get(t, 0) + e[0]
             elif fr(t) and s and not fr(s):
                 dmg.setdefault(s, 0)
+        for (_, mob), n in f.far.items():
+            if mob:
+                dmg[mob] = dmg.get(mob, 0) + n
         return sorted(dmg, key=lambda m: -dmg[m])
+
+    @staticmethod
+    def has_mob(f, mob):
+        return any(mob in k[:2] for k in f.edges) or any(k[1] == mob for k in f.far)
 
     def only_mob(self, fights, mob):
         """Fights `mob` was in, merged and cut down to what happened between it and friendlies. Healing is
         kept whole (it can't be tied to one mob); time is the length of those fights."""
-        m = merge([f for f in fights if any(mob in k[:2] for k in f.edges)])
+        m = merge([f for f in fights if self.has_mob(f, mob)])
         m.edges = {k: e for k, e in m.edges.items() if mob in k[:2]}
         m.avoid = {k: n for k, n in m.avoid.items() if mob in k[:2]}
-        m.misses, m.far = {}, {}   # linked meters do not say which mob
+        m.far = {k: n for k, n in m.far.items() if k[1] == mob}
+        m.misses = {}
         for (s, _, _), n in m.avoid.items():
             m.misses[s] = m.misses.get(s, 0) + n
         m.kills = [k for k in m.kills if k == mob]
@@ -949,6 +995,18 @@ if __name__ == '__main__':
     assert p.fight_damage(g) == 5 and g.duration == 1 and not g.avoid and g.kills == []
     d = p.only_mob(s.fights, 'a drolvarg sentry')
     assert p.fight_damage(d) == 1193 and d.duration == 8 and d.kills == ['a drolvarg sentry'] and d.misses['Hero'] == 1
+
+    # runs: a raid you die in stays one, a new instance is a new one, logging in changes nothing
+    p, seen = Parser('Hero'), []
+    for h, x in enumerate(['You have entered Town.', 'Galen has been added to Fen - Group.', 'Hero has been added to Fen - Group.', 'You have entered Fen - Group.',
+                           'You have entered Town.', 'You have entered Fen - Group.', 'You have entered Fen - Group.', 'You have entered Fen.',
+                           'Player Hero creating instance Fen 12.', 'You have entered Fen.', 'Welcome to EverQuest Legends!', 'You have entered Fen.',
+                           'You have entered Fen.', 'Hero has been added to Fen - Group.', 'You have entered Fen - Group.', 'You have entered Fen 2 (Adaptive).']):
+        p.feed(f'[Fri Dec 11 17:{h:02}:00 2026] {x}')
+        if 'entered' in x:
+            seen.append((int(p.run[1] - p.sessions[0].start) // 60, *p.run[2:]))
+    assert seen == [(0, False, ''), (3, True, ''), (0, False, ''), (3, True, ''), (3, True, ''), (7, False, ''), (9, True, '12'), (9, True, '12'),
+                    (12, False, ''), (14, True, ''), (15, True, '')], seen
 
     # fight boundaries: 15 s lull with a mob alive stays one fight; a mob added 9 s after a kill
     # joins it; 11 s after the last kill starts a new fight.

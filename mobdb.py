@@ -9,7 +9,7 @@ import re
 import sqlite3
 from statistics import median
 
-from eqlog import FIGHT_TIMEOUT, MELEE, RE_FACTION, RE_LOOT, RE_SLAIN_BY, RE_YOU_SLEW, RE_ZONE
+from eqlog import FIGHT_TIMEOUT, MELEE, RE_FACTION, RE_INSTANCE, RE_LOOT, RE_SLAIN_BY, RE_YOU_SLEW, RE_ZONE
 
 DB = os.path.join(os.path.expanduser('~'), '.eq-log-parser.db')
 TIERS = ('Normal', 'Awakened', 'Adaptive', 'Fused', 'Refined')
@@ -23,7 +23,6 @@ ALWAYS_MIN = 3      # visits before "always" is claimed
 
 RE_VERSION = re.compile(r'^(.+?)(?: - (Solo|Group))?(?: \d+ \((' + '|'.join(TIERS) + r')\))?$')
 RE_CON = re.compile(r'^(.+?)( - a rare creature -)? (?:scowls|glares|glowers|looks|regards|judges|kindly) .*\(Lvl: (\d+)\)(?: \(loot locked\))?$')
-RE_INSTANCE = re.compile(r'^(?:Player \S+ creating instance (.+?) \d+|(\S+) has been added to (.+?))\.$')
 RE_PLAYER = re.compile(r'^(?:\[(?:\d+ [A-Z/]+|ANONYMOUS)\] (\w+) |(\w+) tells (?:the |\w+:\d)|(\w+) has joined the (?:group|raid))')
 RE_TRADE = re.compile(r'^You complete the trade with (.+)\.$')
 RE_SPEECH = re.compile(r"^(.+?) (?:says|shouts|whispers|tells you)(?:,? in [\w ]+)?,? '(.+)'[^']*$")
@@ -125,8 +124,8 @@ class Recorder:
                 self._enter(t, m[1])
         elif ' instance ' in msg and msg.startswith('Player ') or ' been added to ' in msg:
             m = RE_INSTANCE.match(msg)
-            if m and (m[1] or m[2] == self.parser.me):
-                base = version(m[1] or m[3])[0]
+            if m and (m[1] or m[3] == self.parser.me):
+                base = version(m[1] or m[4])[0]
                 self.pending.add(base)
                 self.runs = {z: v for z, v in self.runs.items() if version(z)[0] != base}
         elif m := RE_PLAYER.match(msg):

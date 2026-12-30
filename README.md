@@ -119,11 +119,14 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   `/say lookup` shows it, and Database → Items has it with a `/way` to copy (pick **Ground items** to see all of them).
 - **Link players**: see the damage of players too far away for your log. **New room** makes a code and copies a chat line with it: paste it in
   group chat and everybody there with the app is asked to join (tells, raid and guild chat work too). Each app then
-  sends its own damage to a small relay every few seconds and gets the others'. Only fights in the same zone count, and
-  what your log already saw is not counted twice. What is sent is encrypted with the room code: your character's name, its
-  pets' names, the zone and the damage. The relay keeps it in memory for half a minute. It runs on a free Cloudflare
+  sends its own damage to a small relay every few seconds and gets the others'. In a raid, crawl
+  or instance the app asks once whether you are in the **same run** as the others: **Sync** counts everything they fight in there,
+  **No** leaves them out. It does not ask if both logs show the same instance number. Elsewhere, and without an answer, only their damage
+  to mobs you fight too counts, in the same zone and at the same time. What your log already saw is not counted twice. What is sent is encrypted with the room code: your character's name, its
+  pets' names, the zone, the damage and the mobs it fights. The relay keeps it in memory for half a minute. It runs on a free Cloudflare
   account, see `relay/README.md` to run your own (enter its https address as the room code). New rooms are made
-  from the code you entered last. Off until you use it. Healing, damage taken and the numbers per mob still come from your own log.
+  from the code you entered last. Off until you use it. Healing and damage taken still come from your own log. Everybody needs v0.10
+  or newer for this; older apps in the room are matched by zone and time alone.
 - **Epic tracker**: a second overlay listing the Epic 1.0 quest items for the zone you are in,
   your classes first (read from `/who`), with a ✓ on items you have. "Have" comes from the
   game's inventory export (type `/outputfile inventory` in game) plus what you looted, merged, destroyed or handed in since.
