@@ -461,7 +461,7 @@ class App:
         m.add_checkbutton(label='Quest tracker', variable=self.show_quest, command=self.toggle_quest)
         m.add_checkbutton(label='Respawn timers', variable=self.show_timers, command=self.toggle_timers)
         m.add_checkbutton(label='Raid bosses left', variable=self.show_bosses, command=self.toggle_bosses)
-        m.add_checkbutton(label='Quest alerts (/con, loot, /say lookup)', variable=self.show_qalert, command=self.toggle_qalert)
+        m.add_checkbutton(label='Quest alerts (/con, loot, /say lookup, /say ground)', variable=self.show_qalert, command=self.toggle_qalert)
         m.add_checkbutton(label='Alerts', variable=self.alerts_on, command=self.toggle_alerts)
         m.add_separator()
         m.add_command(label='Customize alerts…', command=self.customize_alerts)
@@ -728,21 +728,30 @@ class App:
         al = self.quest_al
         while self.quest_seen:
             kind, name = self.quest_seen.popleft()
-            if not al or not al.wants(kind, name):
+            if not al or kind != 'placed' and not al.wants(kind, name):
+                continue
+            if kind == 'ground':
+                note = 'Now type /loc where it lies to save the spot.' if self.recorder else 'Not saved: the mob database is off, see the log.'
+                for item in questalert.linked(name)[:al.MAX]:
+                    al.alert(kind, item, [], note=note + ('' if itemtab.known(item) else ' The wiki has no item of this name: check the spelling.'))
                 continue
             classes = [epic.CLASSES[a] for a in self.parser.classes if a in epic.CLASSES]
             counts, char = self.bag_counts()[0], os.path.basename(self.path)[6:-4]
             tracked = self.progress.active(char, classes)
             how = {'classes': classes, 'skip': al.skip, 'common': al.common,
                    'first': next((t for t in catalog.BY_TITLE if quests.TITLES.get(t, t) == tracked), None)}
-            if kind == 'lookup':
-                own = {}
+            if kind in ('lookup', 'placed'):
+                own, ground, note = {}, {}, None
                 if self.recorder:
                     with self.lock:
-                        own = itemtab.looted(self.db)
+                        own, ground = itemtab.looted(self.db), itemtab.grounds(self.db)
+                if kind == 'placed':
+                    name, a, b = name
+                    kind, note = 'ground', f'Saved at {a:.0f}, {b:.0f}. No quest on the wiki names it.'
                 for item in questalert.linked(name)[:al.MAX]:
                     al.alert(kind, item, questalert.lookup_rows(item, counts, classes, how['first']), source=questalert.sources(
-                        item, own.get(epic.item_key(item), {}).get('src', {}), self.current_zone()))
+                        item, own.get(epic.item_key(item), {}).get('src', {}), self.current_zone(),
+                        ground.get(epic.item_key(item), {}).get('spots', ())), note=note)
                 continue
             if kind == 'item':
                 rows = questalert.item_rows(name, counts, **how)
@@ -1107,6 +1116,10 @@ class App:
                                 self.link.check(msg)
                                 if self.quest_al and (seen := questalert.watch(msg)):
                                     self.quest_seen.append(seen)
+                            if rec and rec.placed:   # also while reading old lines: those are not news
+                                if parser.live and self.quest_al:
+                                    self.quest_seen.append(('placed', rec.placed))
+                                rec.placed = None
                         except sqlite3.Error:
                             log.exception('Mob database error; not recording until the app is restarted')
                             rec = None

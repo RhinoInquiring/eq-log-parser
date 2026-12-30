@@ -12,7 +12,8 @@ from alerts import SOUNDS, play
 from dbtab import lookup_url
 from eqlog import RE_LOOT
 from epic import item_key, plain_name
-from mobdb import RE_CON, RE_LOOKUP, clean
+from itemtab import linked
+from mobdb import RE_CON, RE_GROUND, RE_LOOKUP, clean
 from overlay import (ACCENT, BG, BOLD, CARD, DIM, FG, FONT, HEAD, HEAD_BG, HEAL, LINE_DIM, PAD, SMALL, Overlay, clip)
 
 COMMON = 10      # an item that more kinds of mob drop than this (Bone Chips, Star Ruby) says nothing about the mob
@@ -22,28 +23,16 @@ STARTS, DROPS, STEP, LOOT, GIVES, NAMED = 'starts', 'drops', 'step', 'loot', 'gi
 
 def watch(msg):
     """('mob', name) of a /con line, ('item', name) of an item you looted and kept,
-    ('lookup', text) of a /say lookup, else None."""
+    ('lookup', text) of a /say lookup, ('ground', text) of a /say ground, else None."""
     if '(Lvl: ' in msg and (m := RE_CON.match(msg)):
         return 'mob', clean(m[1])
     if msg.startswith('--You have looted ') and (m := RE_LOOT.match(msg)):
         return 'item', m[3]
     if m := RE_LOOKUP.match(msg):
         return 'lookup', m[1].strip()
+    if m := RE_GROUND.match(msg):
+        return 'ground', m[1]
     return None
-
-
-def linked(said):
-    """The items named in 'Helm of Rile +5 Rat Ear' (the log has a linked item as its plain name), or the text as it is."""
-    known = lambda s: item_key(s) in catalog.USES or item_key(s) in itemtab.by_key()
-    if known(said):
-        return [said]
-    words, out, i = said.split(), [], 0
-    while i < len(words):
-        n = next((n for n in range(len(words) - i, 0, -1) if known(' '.join(words[i:i + n]).strip(',;'))), 0)
-        if n:
-            out.append(' '.join(words[i:i + n]).strip(',;'))
-        i += n or 1
-    return out or [said]
 
 
 def people(giver):
@@ -166,9 +155,14 @@ def lookup_rows(item, counts, classes=(), first=None):
     return sorted(_order(list(rows.values()), classes, first), key=lambda r: (LOOT, GIVES, NAMED).index(r['kind']))
 
 
-def sources(item, own=(), zone=''):
+def sources(item, own=(), zone='', ground=()):
     """(heading, [(who, the rest)]): the mobs that drop an item, the ones you got it from first, then the ones in your zone;
-    without any, where else it comes from. own = {(mob, zone): times} from your log."""
+    without any, where else it comes from. own = {(mob, zone): times} from your log.
+    ground = [(zone, a, b, times)] you saved with /say ground: they come first."""
+    if ground:
+        head, rest = sources(item, own, zone)
+        return 'Found', [('On the ground', f'{a:.0f}, {b:.0f}  ·  {at}') for at, a, b, _ in ground] + [
+            (who, x) if head == 'Dropped by' else (f'{head}: {who}', x) for who, x in rest]
     of, here = itemtab.by_key().get(item_key(item), ()), catalog.zone_keys(zone or '')
     rows = []   # [mob, zone, level, how rare, times you got it]
     for at, mob, lvl, rare, _ in (d for i in of for d in i['drops']):
@@ -264,22 +258,24 @@ class QuestAlert(Overlay):
     def wants(self, kind, name, now=None):
         """Is this one to be looked up? Not switched off, and not a mob shown a moment ago."""
         now = now or time.time()
-        return self.mobs and now - self._last.get(name.lower(), 0) > QUIET if kind == 'mob' else kind == 'lookup' or self.items
+        return self.mobs and now - self._last.get(name.lower(), 0) > QUIET if kind == 'mob' else kind in ('lookup', 'ground') or self.items
 
-    def alert(self, kind, name, rows, now=None, source=None):
-        """source = sources() of an item you looked up."""
+    def alert(self, kind, name, rows, now=None, source=None, note=None):
+        """source = sources() of an item you looked up or found on the ground; note = shown when there are no rows."""
+        asked = kind in ('lookup', 'ground')
         rows = [{**r, 'over': bool(self.completed(r['quest']))} for r in rows]
-        if kind != 'lookup' and not self.finished:
+        if not asked and not self.finished:
             rows = [r for r in rows if not r['over']]
-        if not rows and kind != 'lookup':
+        if not rows and not asked:
             return
         now = now or time.time()
         if kind == 'mob':
             self._last[name.lower()] = now
         links = name_pages(name)
         name = name[0].upper() + name[1:]
-        self.shown = [{'key': (kind, name), 'title': {'mob': name, 'item': f'Looted: {name}', 'lookup': f'Lookup: {name}'}[kind],
-                       'links': links, 'source': source, 'note': f'No quest on the wiki names {name}.', 'max': self.MAX_LOOKUP if kind == 'lookup' else self.MAX_ROWS, 'rows': rows, 'until': now + self.seconds}] + [
+        self.shown = [{'key': (kind, name), 'title': {'mob': name, 'item': f'Looted: {name}', 'lookup': f'Lookup: {name}',
+                                                             'ground': f'Ground: {name}'}[kind],
+                       'links': links, 'source': source, 'note': note or f'No quest on the wiki names {name}.', 'max': self.MAX_LOOKUP if asked else self.MAX_ROWS, 'rows': rows, 'until': now + self.seconds}] + [
             a for a in self.shown if a['key'] not in ((kind, name), 'sample')][:self.MAX - 1]
         self._visible(True)
         play(self.sound)
@@ -331,7 +327,7 @@ class QuestAlert(Overlay):
 
     def _drop(self, quest):
         """Takes a quest out of the alerts on screen; what you looked up stays."""
-        mine = lambda a: a['key'][0] == 'lookup'
+        mine = lambda a: a['key'][0] in ('lookup', 'ground')
         for a in self.shown:
             if not mine(a):
                 a['rows'] = [r for r in a['rows'] if r['quest'] != quest]
@@ -424,7 +420,7 @@ class QuestAlert(Overlay):
                 y = self._draw_source(*a['source'], w, y)
             if not a['rows']:
                 c.create_text(PAD + 2, y + 2, anchor='nw', width=w - 2 * PAD - 4, fill=FG, font=FONT,
-                              text=a.get('note') or 'They show up here when you /con a mob or loot an item a quest needs, or /say lookup and link an item. Drag this where you want them; right-click for options.')
+                              text=a.get('note') or 'They show up here when you /con a mob or loot an item a quest needs, or /say lookup and link an item. /say ground, an item and then /loc saves where it lies. Drag this where you want them; right-click for options.')
                 y = c.bbox('all')[3] + 6
             for r in a['rows'][:a['max']]:
                 c.create_rectangle(PAD / 2 + 2, y, w - PAD / 2 - 2, y + self.ROW_H - 2, fill=CARD, outline='')
@@ -484,6 +480,10 @@ if __name__ == '__main__':
     assert text({**r, 'need': 1}) == 'Hand in to Bosec, Hold' and text({**r, 'kind': DROPS}) == 'Drops Ear  ·  you have 2 of 4'
     assert watch("You say, 'lookup Helm of Rile +5'") == watch("You say, 'Lookup: Helm of Rile +5 '") == ('lookup', 'Helm of Rile +5')
     assert watch("Galen says, 'lookup Rat Ear'") is watch("You say, 'look up there'") is watch("You say, 'lookup'") is None
+    assert watch("You say, 'ground Rat Ear'") == ('ground', 'Rat Ear') and watch("You say, 'ground'") is None
+    head, found = sources('Spirit Wracked Urn', ground=[('Halas', 143.9, -513.7, 1)])
+    assert head == 'Found' and found[0] == ('On the ground', '144, -514  ·  Halas') and ('Drusella Sathir' in [w for w, _ in found])
+    assert sources('Some Made Up Thing', ground=[('Halas', 1, 2, 1)]) == ('Found', [('On the ground', '1, 2  ·  Halas')])
     assert linked('Left Goblin Ear +2') == ['Left Goblin Ear +2'] and linked('please Bone Chips, Left Goblin Ear') == ['Bone Chips', 'Left Goblin Ear']
     assert linked('Some Made Up Thing') == ['Some Made Up Thing'] and lookup_rows('Some Made Up Thing', {}) == []
     got = lookup_rows('Bone Chips', {}, ['Monk'])

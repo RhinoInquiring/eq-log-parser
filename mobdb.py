@@ -29,11 +29,14 @@ RE_TRADE = re.compile(r'^You complete the trade with (.+)\.$')
 RE_SPEECH = re.compile(r"^(.+?) (?:says|shouts|whispers|tells you)(?:,? in [\w ]+)?,? '(.+)'[^']*$")
 RE_SAY = re.compile(r"^You say(?:,? in [\w ]+)?, '(.+)'$")
 RE_LOOKUP = re.compile(r"^You say(?:,? in [\w ]+)?, '\s*lookup\b[\s:,]*(\S.*)'$", re.I)   # for questalert.py, not said to an NPC
+RE_GROUND = re.compile(r"^You say(?:,? in [\w ]+)?, '\s*ground\b[\s:,]*(\S.*?)\s*'$", re.I)   # 'ground Rat Ear', then /loc: where it lies
+RE_LOC = re.compile(r'^Your Location is (-?[\d.]+), (-?[\d.]+), (-?[\d.]+)$')
 RE_OFFER = re.compile(r'^You offered (\d+) (.+) to (.+)\.$')
 # pets and shopkeepers' sales talk
 RE_CHATTER = re.compile(r"\b[Mm]aster[.!,]|oh great one|my shop,|^(?:Hi there|Hello there|Greetings), \w+\. (?:Just browsing|How about a nice|You look like you could use)|"
                         r"I'll give you .* (?:for|per) |That'll be |not interested in (?:trading|buying)|have your own merchants\?|own lands\. Now get lost|much less sell to")
 RE_ACTING = re.compile(r'(?: [a-z]+ly)? [a-z]+s(?: \w+)* and$')   # 'Abe suddenly gasps and says'
+PLACE = 120         # s after /say ground in which a /loc is the spot of that item
 ANSWER = 3          # s within which an NPC answers what you said or gave it
 AGGRO = 10          # s from its threat to the first blow
 HOWS = ('said', 'gave', 'attack', 'fight', 'death', '')   # what set a line off; '' = not known
@@ -53,6 +56,7 @@ CREATE TABLE IF NOT EXISTS stats (visit INTEGER, t REAL, mob TEXT, hp INTEGER, s
 CREATE TABLE IF NOT EXISTS factions (visit INTEGER, t REAL, faction TEXT, src TEXT, trade INTEGER, up INTEGER, n INTEGER);
 CREATE TABLE IF NOT EXISTS speech (visit INTEGER, t REAL, npc TEXT, how TEXT, cue TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS resists (visit INTEGER, t REAL, mob TEXT, spell TEXT, school TEXT, resisted INTEGER);
+CREATE TABLE IF NOT EXISTS ground (visit INTEGER, t REAL, item TEXT, a REAL, b REAL, z REAL);
 CREATE TABLE IF NOT EXISTS players (name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS resume (char TEXT PRIMARY KEY, token TEXT);
 CREATE TABLE IF NOT EXISTS labels (mob TEXT PRIMARY KEY, named INTEGER);
@@ -103,6 +107,7 @@ class Recorder:
         self.players = {r[0] for r in db.execute('SELECT name FROM players')}
         self.seen = {}         # lower-case mob -> [first, last line, damage taken, melee hits, their sum, biggest, all damage done]
         self.died = {}         # lower-case mob -> [last death, rowid of its stats]
+        self.placed = None     # (what you said, a, b) of a ground item just saved, for the app to take
         self.changes = 0       # goes up with every change, so the UI knows when to redraw
         self.loot_changes = 0  # the same for loot alone
         self.fac_changes = 0   # and for factions
@@ -134,7 +139,14 @@ class Recorder:
             return
         if self.waiting and t - self.waiting[0][0] > AGGRO:
             self._settle(t)
-        if " '" in msg and (m := RE_SAY.match(msg)) and not RE_LOOKUP.match(msg):
+        if msg.startswith('You say') and (m := RE_GROUND.match(msg)):
+            self.ground = t, m[1]
+        elif msg.startswith('Your Location is ') and (m := RE_LOC.match(msg)):
+            if t - self.ground[0] <= PLACE:
+                self._add('ground', t, self.ground[1], *map(float, m.groups()))
+                self.placed = self.ground[1], float(m[1]), float(m[2])
+                self.ground = 0, ''
+        elif " '" in msg and (m := RE_SAY.match(msg)) and not RE_LOOKUP.match(msg):
             self.said = t, m[1]
         elif " '" in msg and (m := RE_SPEECH.match(msg)):
             self._speech(t, m[1], m[2].strip())
@@ -202,7 +214,7 @@ class Recorder:
                    'size=excluded.size, tier=excluded.tier, instance=excluded.instance, crawl=0, party=0',
                    (self.char, t, t, zone, base, size, tier, inst))
         self.visit = db.execute('SELECT id FROM visits WHERE char=? AND start=?', (self.char, t)).fetchone()[0]
-        for table in ('kills', 'loot', 'cons', 'stats', 'factions', 'speech', 'resists'):
+        for table in ('kills', 'loot', 'cons', 'stats', 'factions', 'speech', 'resists', 'ground'):
             db.execute(f'DELETE FROM {table} WHERE visit=?', (self.visit,))
         if special:
             self.runs[zone] = [self.visit, t]
@@ -268,11 +280,12 @@ class Recorder:
     def _add(self, table, t, *row):
         self.db.execute(f'INSERT INTO {table} VALUES (?,?{",?" * len(row)})', (self.visit, t, *row))
         self.changes += 1
-        self.loot_changes += table == 'loot'
+        self.loot_changes += table in ('loot', 'ground')
         self.fac_changes += table == 'factions'
         self.talk_changes += table == 'speech'
 
     def _quiet(self):
+        self.ground = 0, ''   # (when, item) of a /say ground that waits for its /loc
         self.said, self.gave, self.fell = (0, ''), (0, '', []), (0, '')   # (when, what you said), (when, to whom, [items]), (when, who died)
         self.fought, self.spoke = {}, {}   # lower-case name -> last blow given or taken; -> (when, how, cue) of its last answer to you
         self.waiting = []   # [(t, npc, text)] with no trigger so far: a threat, if a fight with it starts
@@ -682,6 +695,30 @@ if __name__ == '__main__':
     assert [r['name'] for r in view(db, 'Crypt')['mobs'] if r['named']] == ['a crypt rat', 'Bone Lord']
     label_mob(db, 'a crypt rat', False)
     assert [r['name'] for r in view(db, 'Crypt')['mobs'] if r['named']] == ['Bone Lord']
+
+    # ground items: the /loc after a /say ground, in the same zone and soon after
+    for _ in range(2):
+        p = Parser('Hero')
+        rec = Recorder(db, p, 'Hero_server')
+        for ln in '''\
+00:00 You have entered Fen.
+00:10 Your Location is 1.00, 2.00, 3.00
+00:20 You say, 'ground Rat Ear +1 '
+00:30 Your Location is 143.93, -513.69, 27.25
+00:40 Your Location is 5.00, 5.00, 5.00
+01:00 You say, 'Ground: Bone Chips'
+04:00 Your Location is 6.00, 6.00, 6.00
+05:00 Galen says, 'ground Rat Ear'
+05:01 You say, 'underground Rat Ear'
+05:02 Your Location is 7.00, 7.00, 7.00
+06:00 You say, 'ground Rat Ear'
+06:05 You have entered Town.
+06:10 Your Location is 8.00, 8.00, 8.00'''.splitlines():
+            ln = f'[Tue Dec 22 08:{ln[:5]} 2026] {ln[6:]}'
+            p.feed(ln)
+            rec.feed(ln)
+    assert db.execute('SELECT item, a, b, z FROM ground').fetchall() == [('Rat Ear +1', 143.93, -513.69, 27.25)]
+    assert rec.placed == ('Rat Ear +1', 143.93, -513.69)
 
     # HP and hits: damage shields count, heals come off, and two of one name at once are left out
     lines = '''\

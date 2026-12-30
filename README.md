@@ -115,6 +115,8 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   sound, how long it stays, common items (left out at first), or to stop alerts for one quest.
   `/say lookup` and a linked item shows which mobs drop that item and every quest for it, for any class,
   completed or not. Others nearby can see what you say.
+- **Ground items**: `/say ground` and a linked (or typed) item, then `/loc` where it lies within two minutes. The spot is saved with the zone:
+  `/say lookup` shows it, and Database → Items has it with a `/way` to copy (pick **Ground items** to see all of them).
 - **Link players**: see the damage of players too far away for your log. **New room** makes a code and copies a chat line with it: paste it in
   group chat and everybody there with the app is asked to join (tells, raid and guild chat work too). Each app then
   sends its own damage to a small relay every few seconds and gets the others'. Only fights in the same zone count, and

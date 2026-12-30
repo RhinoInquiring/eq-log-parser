@@ -12,9 +12,10 @@ import catalog
 from epic import CLASSES, item_key, where_text
 from mobdb import split_plus
 
+SPOT = 20     # two /loc closer than this are the same ground item
 LIMIT = 500   # ponytail: rows shown at once, a Tk tree is slow to fill with 12,000; page it if narrowing is not enough
 ANY_SLOT, ANY_CLASS, MY_CLASSES = 'Any slot', 'Any class', 'My classes'
-ALL, HELD, LOOTED = 'All items', 'Items I hold', 'Items I looted'
+ALL, HELD, LOOTED, GROUND = 'All items', 'Items I hold', 'Items I looted', 'Ground items'
 SLOTS = ('AMMO', 'ARMS', 'BACK', 'CHEST', 'EAR', 'FACE', 'FEET', 'FINGER', 'HANDS', 'HEAD', 'LEGS', 'NECK', 'PRIMARY', 'RANGE',
          'SECONDARY', 'SHOULDERS', 'WAIST', 'WRIST')
 ATTRIBUTES = ('STR', 'STA', 'AGI', 'DEX', 'WIS', 'INT', 'CHA')   # the game shows their Amplification apart, as heroic
@@ -69,6 +70,24 @@ def by_key():
     for i in items():
         out.setdefault(i['key'], []).append(i)
     return out
+
+
+def known(name):
+    """Does the wiki have it, as an item or in a quest?"""
+    return item_key(name) in catalog.USES or item_key(name) in by_key()
+
+
+def linked(said):
+    """The items named in 'Helm of Rile +5 Rat Ear' (the log has a linked item as its plain name), or the text as it is."""
+    if known(said):
+        return [said]
+    words, out, i = said.split(), [], 0
+    while i < len(words):
+        n = next((n for n in range(len(words) - i, 0, -1) if known(' '.join(words[i:i + n]).strip(',;'))), 0)
+        if n:
+            out.append(' '.join(words[i:i + n]).strip(',;'))
+        i += n or 1
+    return out or [said]
 
 
 @cache
@@ -230,15 +249,32 @@ def looted(db):
     return out
 
 
+def grounds(db):
+    """{item key: {'name', 'spots': [(zone, a, b, times)]}} of what you saved with /say ground and /loc."""
+    out = {}
+    for said, zone, *at in db.execute('SELECT g.item, v.base, g.a, g.b, g.z FROM ground g JOIN visits v ON v.id = g.visit ORDER BY g.t'):
+        for name in linked(said):
+            o = out.setdefault(item_key(name), {'name': split_plus(name)[0], 'spots': []})
+            s = next((s for s in o['spots'] if s[0] == zone and all(abs(x - y) < SPOT for x, y in zip(s[1], at))), None)
+            if s:
+                s[2] += 1
+            else:
+                o['spots'].append([zone, at, 1])
+    return {k: {**o, 'spots': [(zone, at[0], at[1], n) for zone, at, n in o['spots']]} for k, o in out.items()}
+
+
 def fold(rows, n):
     """The first n rows; the others under a closed row."""
     return rows if len(rows) <= n + 1 else rows[:n] + [(f'{len(rows) - n} more', '', '', '', None, rows[n:])]
 
 
-def sections(item, own):
+def sections(item, own, ground=None):
     """[(heading, [(text, detail, level, chance, action, [child rows])])]; action = ('way'|'quest'|'item', what) or None."""
     way = lambda at: at and ('way', f'/way {at[0]}, {at[1]}')
     out = []
+    if ground:
+        out.append(('On the ground  ·  saved by you', fold([(zone, f'{n}×' if n > 1 else '', '', '', way((round(a), round(b))), [])
+                                                           for zone, a, b, n in ground['spots']], 10)))
     if own:
         rows = sorted(own['src'].items(), key=lambda r: (-r[1], r[0]))
         when = datetime.fromtimestamp(own['last']).strftime('%b %d')
@@ -311,7 +347,7 @@ class ItemTab:
         """open_quest(title) shows a quest of the catalog; copy(command, button) puts it on the clipboard."""
         self.lock, self.open_quest, self.copy = lock, open_quest, copy
         self.icon = lambda name, size=18: ''   # set by the app once the game's folder is known
-        self.classes, self.counts, self.where, self.names, self.own = [], {}, {}, {}, {}
+        self.classes, self.counts, self.where, self.names, self.own, self.ground = [], {}, {}, {}, {}, {}
         self.best, self.mine = {}, {}   # item key -> (your +, amplified?); item name -> its numbers at that +
         self.stamp = self.shown = self._later = None
         self.pool, self.actions = [], {}
@@ -323,7 +359,7 @@ class ItemTab:
         self.text, self.show_var = tk.StringVar(), tk.StringVar(value=ALL)
         self.slot, self.cls = tk.StringVar(value=ANY_SLOT), tk.StringVar(value=ANY_CLASS)
         ttk.Entry(bar, textvariable=self.text, width=30).pack(side='left')
-        for var, values, w in ((self.show_var, [ALL, HELD, LOOTED], 14), (self.slot, [ANY_SLOT, *(s.capitalize() for s in SLOTS)], 12),
+        for var, values, w in ((self.show_var, [ALL, HELD, LOOTED, GROUND], 14), (self.slot, [ANY_SLOT, *(s.capitalize() for s in SLOTS)], 12),
                                (self.cls, [ANY_CLASS, MY_CLASSES, *sorted(CLASSES.values())], 14)):
             box = ttk.Combobox(bar, textvariable=var, values=values, width=w, state='readonly')
             box.pack(side='left', padx=(8, 0))
@@ -402,9 +438,9 @@ class ItemTab:
         self.stamp, self.counts, self.names, self.where, self.classes, self.best = stamp, counts, names, where, list(classes), best
         if db is not None:
             with self.lock:
-                self.own = looted(db)
+                self.own, self.ground = looted(db), grounds(db)
         known = by_key()
-        extra = {k: o['name'] for k, o in self.own.items()} | names   # yours, but not on the wiki
+        extra = {k: o['name'] for k, o in (self.ground | self.own).items()} | names   # yours, but not on the wiki
         self.pool = sorted(items() + [parse(blank(n)) for k, n in extra.items() if k not in known], key=lambda i: i['name'].lower())
         self.by_name = {i['name']: i for i in self.pool}
         self.mine = {i['name']: numbers(i, *best[i['key']]) for i in self.pool if i['key'] in best and i['slots']}
@@ -428,7 +464,7 @@ class ItemTab:
         cls, slot = self.cls.get(), self.slot.get()
         found = search(self.pool, self.text.get(), self.classes if cls == MY_CLASSES else () if cls == ANY_CLASS else [cls],
                        None if slot == ANY_SLOT else slot.upper(),
-                       {HELD: self.counts, LOOTED: self.own}.get(self.show_var.get()))
+                       {HELD: self.counts, LOOTED: self.own, GROUND: self.ground}.get(self.show_var.get()))
         num = lambda i: self.mine.get(i['name'], i['num'])   # what you hold counts at its own +
         if self.order != 'name' or self.reverse:
             found.sort(key={'name': lambda i: i['name'].lower(), 'slot': lambda i: i['slots'], 'held': lambda i: self.counts.get(i['key'], 0)}.get(
@@ -557,7 +593,7 @@ class ItemTab:
                 self.actions[iid] = action
             for k in kids:
                 add(iid, k, False)
-        found = sections(item, self.own.get(item['key']))
+        found = sections(item, self.own.get(item['key']), self.ground.get(item['key']))
         for head, rows in found:
             top_row = self.src.insert('', 'end', text=head, open=True, tags=('session',))
             for r in rows:
@@ -636,6 +672,12 @@ if __name__ == '__main__':
                      "INSERT INTO loot VALUES (1, 5, 'Ghoulbane +2', 'a frog', 1), (1, 9, 'Ghoulbane', 'a frog', 1), (1, 7, 'Odd Thing', 'Chest', 1);")
     own = looted(db)
     assert own['ghoulbane'] == {'name': 'Ghoulbane', 'times': 2, 'last': 9, 'src': {('a frog', 'Guk'): 2}} and own['odd thing']['name'] == 'Odd Thing'
+    db.executescript("CREATE TABLE ground (visit, t, item, a, b, z); INSERT INTO ground VALUES (1, 1, 'Ghoulbane +1 Left Goblin Ear', 143.9, -513.7, 27), "
+                     "(1, 2, 'ghoulbane', 140, -510, 27), (1, 3, 'ghoulbane', 140, -510, 90), (1, 4, 'Zqx', 1, 2, 3);")
+    lie = grounds(db)
+    assert known('Left Goblin Ear +1') and known('ghoulbane') and not known('zqx')
+    assert set(lie) == {'ghoulbane', 'left goblin ear', 'zqx'} and lie['ghoulbane']['spots'] == [('Guk', 143.9, -513.7, 2), ('Guk', 140, -510, 1)], lie
+    assert sections(g, None, lie['ghoulbane'])[0][1][0] == ('Guk', '2×', '', '', ('way', '/way 144, -514'), [])
     s = {h.split('  ')[0]: r for h, r in sections(g, own['ghoulbane'])}
     assert list(s) == ['Looted by you', 'Quests', 'Dropped by'] and s['Looted by you'][0][1] == 'Guk  ·  2×', s
     assert ('way', '/way -5, 288') in [m[4] for z in s['Dropped by'] for m in z[5]], s['Dropped by']
