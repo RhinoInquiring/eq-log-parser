@@ -259,6 +259,7 @@ class DatabaseTab:
             for x in labels:
                 x.pack(anchor='w')
             self.tile_text.append(labels)
+        self.spots = ttk.Frame(side)   # where you said it spawns
         side.bind('<Configure>', lambda e: [w.config(wraplength=max(100, e.width - 24)) for w in (self.mob, self.mob_sub)])
         fr, self.items = tree(side, ('Looted', 'Per kill'), (50, 58), ('Items dropped', 135))
         self.items.configure(style='Roomy.Treeview')
@@ -414,6 +415,19 @@ class DatabaseTab:
             self.tiles.pack(fill='x', pady=(0, 6), after=self.mob_sub)
         else:
             self.tiles.pack_forget()
+        for w in self.spots.winfo_children():
+            w.destroy()
+        if at := m['spawns'] if m else ():
+            ttk.Label(self.spots, text='Spawns at', style='Status.TLabel').pack(side='left', padx=(0, 6))
+            for a, b, _ in at[:4]:
+                w = ttk.Button(self.spots, text=f'/way {a:.0f}, {b:.0f}', style='Cell.TButton', takefocus=False)
+                w.configure(command=lambda w=w, cmd=w['text']: self.copy(cmd, w))
+                w.pack(side='left', padx=(0, 4))
+            if len(at) > 4:
+                ttk.Label(self.spots, text=f'+{len(at) - 4}', style='Status.TLabel').pack(side='left')
+            self.spots.pack(fill='x', pady=(0, 8), before=self.items.master)
+        else:
+            self.spots.pack_forget()
         self.items.heading('#0', text='Items dropped')
         self.res_box.pack_forget()
         if held := resist_rows(m['resists'] if m else ()):
@@ -470,6 +484,9 @@ class DatabaseTab:
                     menu.add_command(label='What it says', command=lambda: (self.nb.select(self.talk.page), self.talk.open(m['name'])))
                 self._links(menu, m['name'])
                 menu.add_separator()
+                for at in m['spawns']:
+                    menu.add_command(label=f'Copy spawn point /way {at[0]:.0f}, {at[1]:.0f}', command=lambda at=at: self.copy(f'/way {at[0]:.0f}, {at[1]:.0f}', None))
+                    menu.add_command(label=f'Remove spawn point {at[0]:.0f}, {at[1]:.0f}', command=lambda at=at: self._change(mobdb.drop_spawn, self.zone, m['name'], *at))
                 menu.add_command(label='Mark as not named' if m['named'] else 'Mark as named',
                                  command=lambda: self._change(mobdb.label_mob, m['name'], not m['named']))
         self._menu(self.mobs, e, build)

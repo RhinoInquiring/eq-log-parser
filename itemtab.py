@@ -1,5 +1,6 @@
 """Items tab: every item on the wiki and every item in your log: stats, who drops and sells it, its quests, how it is made
 and what it is used for. Facts come from item_data.py and quest_catalog.py; what you hold and looted from your own game."""
+import difflib
 import json
 import re
 import tkinter as tk
@@ -10,12 +11,11 @@ from tkinter import ttk
 
 import catalog
 from epic import CLASSES, item_key, where_text
-from mobdb import split_plus
+from mobdb import SPOT, split_plus
 
-SPOT = 20     # two /loc closer than this are the same ground item
 LIMIT = 500   # ponytail: rows shown at once, a Tk tree is slow to fill with 12,000; page it if narrowing is not enough
 ANY_SLOT, ANY_CLASS, MY_CLASSES = 'Any slot', 'Any class', 'My classes'
-ALL, HELD, LOOTED, GROUND = 'All items', 'Items I hold', 'Items I looted', 'Ground items'
+ALL, HELD, LOOTED, GROUND, READ, NEW = 'All items', 'Items I hold', 'Items I looted', 'Ground items', 'Items I read', 'New data'
 SLOTS = ('AMMO', 'ARMS', 'BACK', 'CHEST', 'EAR', 'FACE', 'FEET', 'FINGER', 'HANDS', 'HEAD', 'LEGS', 'NECK', 'PRIMARY', 'RANGE',
          'SECONDARY', 'SHOULDERS', 'WAIST', 'WRIST')
 ATTRIBUTES = ('STR', 'STA', 'AGI', 'DEX', 'WIS', 'INT', 'CHA')   # the game shows their Amplification apart, as heroic
@@ -26,6 +26,9 @@ BONUS_LEVEL = 55   # character level the damage bonus is worked out for
 NUMBER = re.compile(r"([A-Za-z][A-Za-z ']*?): *([+-]?\d+(?:\.\d+)?%?)(?= |$)")
 LISTED = re.compile(r'(?:^| )(AC|HP|DMG|Atk Delay): *([+-]?\d+(?:\.\d+)?)')
 TILES = {'DMG': 'DAMAGE', 'ATK DELAY': 'DELAY', 'DMG BON': 'DAMAGE BONUS', 'DMG BONUS': 'DAMAGE BONUS', 'EXPENDABLE CHARGES': 'CHARGES'}
+SAME = {'BACKSTAB': 'BACKSTAB DMG'}   # the wiki has both, the game only the second
+# no use comparing: worked out by rules, or (charges) only on the item's icon in the game, so the wiki's number stands
+UNCHECKED = ('WEIGHT', 'RATIO', 'DAMAGE BONUS', 'ACCURACY', 'CHARGES', 'CAST TIME', 'SECONDS REQUIRED LEVEL')
 ROLES = ('Reward', 'Hand in', 'Mentioned', 'Related')
 
 
@@ -218,9 +221,29 @@ def weight(text, rank):
     return f'{-(-round(w * 10) * (100 - 9 * rank) // 100) / 10 if rank and w > .1 else w:g}'
 
 
-def numbers(item, rank, amp):
+def read_at(item, reads, rank, amp):
+    """(time, facts) of the item's window you read at that +, or None. reads = its rows of read_items()."""
+    return next(((t, f) for r, a, t, f in reads if rank and r == rank and (r < TOP or bool(a) == bool(amp)) and f['name'].lower() == item['name'].lower()), None)
+
+
+def best_panel(item, reads, rank, amp):
+    """panel() without the flags, but the numbers of the item's window where you read it at that +: the sites only work a + out by a formula."""
+    _, tiles, rows = panel(item['stats'], rank, amp)
+    if not (read := read_at(item, reads, rank, amp)):
+        return tiles, rows
+    stats, old = read[1]['stats'], {SAME.get(t[0], t[0]): t for t in tiles}
+    signed = lambda k, v: f'+{v}' if v[0].isdigit() and (k in ATTRIBUTES or old.get(k, ('', ''))[1].startswith('+')) else v
+    new = [(k, signed(k, stats[k][0]), stats[k][1]) if k in stats else t for k, t in old.items() if k in stats or k not in GROWS]   # else the window does not show it
+    new += [(k, signed(k, v), h) for k, (v, h) in stats.items() if k not in old and k != 'WEIGHT' and not k.startswith('SV ')]
+    saves = '  ·  '.join(f'{k[3:].capitalize()} {v if v[0] in "+-" else "+" + v}' for k, (v, _) in stats.items() if k.startswith('SV '))
+    at = next((n for n, r in enumerate(rows) if r[0] not in ('Slot', 'Weapon')), len(rows))
+    rest = [r for r in rows if r[0] != 'Resists']
+    return new, rest[:at] + ([('Resists', saves)] if saves else []) + rest[at:]
+
+
+def numbers(item, rank, amp, reads=()):
     """AC, HP and Ratio at +rank, for the list."""
-    tiles = {k: v for k, v, _ in panel(item['stats'], rank, amp)[1]}
+    tiles = {k: v for k, v, _ in best_panel(item, reads, rank, amp)[0]}
     return {k: float(tiles.get(k.upper(), 0)) for k in ('AC', 'HP', 'Ratio')}
 
 
@@ -263,18 +286,153 @@ def grounds(db):
     return {k: {**o, 'spots': [(zone, at[0], at[1], n) for zone, at, n in o['spots']]} for k, o in out.items()}
 
 
+def read_items(db):
+    """{item key: [(+, amplified, time, facts)]} of the windows read by the item reader (itemread.py), lowest + first."""
+    out = {}
+    for rank, amp, t, facts in db.execute('SELECT rank, amp, t, facts FROM item_reads ORDER BY rank, amp'):
+        facts = json.loads(facts)
+        out.setdefault(item_key(facts['name']), []).append((rank, amp, t, facts))
+    return out
+
+
+def read_lore(db):
+    """{item key: (name, text)} of the Lore tabs read."""
+    return {item_key(name): (name, text) for name, text in db.execute('SELECT name, text FROM item_lore')}
+
+
+def _totals(tiles, rows):
+    """{stat: number} of an item window's tiles and its Resists line."""
+    out = {}
+    saves = [s.rsplit(' ', 1) for s in dict(r[:2] for r in rows).get('Resists', '').split('  ·  ') if s]
+    # 'Weight Reduction: 70% Capacity: 8 Size Capacity: LARGE' is one line of a container
+    holds = [(k.strip().upper(), v, 0) for r in rows if r[0] in ('Weight Reduction', 'Capacity') for k, v in NUMBER.findall(f'{r[0]}: {r[1]}')]
+    for k, v, h in holds + [(*t, 0)[:3] for t in tiles] + [('SV ' + k.upper(), v, 0) for k, v in saves]:
+        try:
+            out[SAME.get(k, k)] = float(v.strip('%')) + h
+        except ValueError:   # not a number there either
+            out[SAME.get(k, k)] = 0
+    return out
+
+
+def wiki_name(facts):
+    """The wiki's name for an item whose window was read: it tells two of one name apart, 'Claw of the Savage Spirit (Claw 2)' is the one with these stats."""
+    name, same = facts['name'], by_key().get(item_key(facts['name']), [])
+    if len(same) < 2 or any(i['name'].lower() == name.lower() for i in same):
+        return name
+    off = lambda i: len(differences(_read(facts), {'wiki': wiki_stats(i['name'], facts['rank'], facts['amp']) or {}}))
+    return min((i for i in same if item_key(i['name']) == item_key(name)), key=off, default={'name': name})['name']
+
+
+def fixed(reads):
+    """Did the item's window say it cannot be upgraded? reads = its rows of read_items(). Windows read before 0.10.0.8 do not say."""
+    return any(facts.get('fixed') for *_, facts in reads) and not any(rank for rank, *_ in reads)
+
+
+def _read(facts):
+    return {k: float(v.strip('%')) + h for k, (v, h) in facts['stats'].items()}
+
+
+def added(facts):
+    """{kind: item} of the exaltations in the window that come from another item: their effect is not the item's own, and hides its own of that kind."""
+    own, out = item_key(facts['name']), {}
+    for kind, name in facts.get('exaltations', {}).items():
+        k = item_key(name)   # a name nobody knows but nearly the item's is a misread one
+        if k != own and (k in by_key() or difflib.SequenceMatcher(None, k, own).ratio() < .8):
+            out[kind] = re.sub(r' *\(Exaltation\)$', '', name)
+    return out
+
+
+def wiki_stats(name, rank, amp=False):
+    """{stat: number} on the wiki at that +; None if it has no such item."""
+    same = by_key().get(item_key(name), [])
+    item = next((i for i in same if i['name'].lower() == name.lower()), same[0] if len(same) == 1 else None)
+    return _totals(*panel(item['stats'], rank, amp)[1:]) if item and item['stats'] else None
+
+
+def site_stats(page, rank, amp=False):
+    """The same on EQL Lookup, from the item's page (share.ask): it works out every + itself, and has corrections the wiki lacks."""
+    if not page or not page['tiles'] and not page['rows']:
+        return None
+    plus = page['plus']
+    if not plus:   # nothing you can upgrade
+        return _totals(page['tiles'], page['rows'])
+    n = rank + (amp and rank == TOP)
+    return _totals([(k, *v) if isinstance(v, list) else (k, v) for k, v in zip(plus['labels'], plus['values'][n])], plus['rows'][n])
+
+
+def differences(ours, others):
+    """{'AC': 'AC 9 (wiki 7, EQL Lookup 8)'} = where one of the others {who: {stat: number}} has something else than ours."""
+    out = {}
+    for k in dict.fromkeys(k for stats in (ours, *others.values()) for k in stats):
+        n = ours.get(k, 0)
+        if k not in UNCHECKED and (wrong := [f'{who} {v:g}' for who, stats in others.items() if (v := stats.get(k, 0)) != n]):
+            out[k] = f'{k} {n:g} ({", ".join(wrong)})'
+    return out
+
+
+def compare(facts):
+    """What the wiki and EQL Lookup say about an item window that was read -> (do they all agree, a line about it).
+    From +1 on the window is right: both only work it out by a formula. What still counts as wrong: a stat only one side has, and a number
+    outside of what the formula gives from this + to the next, for then their number at +0 is wrong, or the window was misread.
+    facts['site'] = its site_stats(), missing if the site did not answer."""
+    ours, name, more = _read(facts), wiki_name(facts), added(facts)
+    found = {'wiki': wiki_stats(name, facts['rank'], facts['amp']), **({'EQL Lookup': facts['site']} if 'site' in facts else {})}
+    having = {who: stats for who, stats in found.items() if stats is not None}
+    wrong = {who: differences(ours, {who: stats}) for who, stats in having.items()}
+    off = differences(ours, having)
+    after = wiki_stats(name, facts['rank'] + 1, facts['amp']) or {}
+    near = lambda k, s: bool(s.get(k)) == bool(ours.get(k)) and min(s[k], after.get(k, s[k])) <= ours[k] <= max(s[k], after.get(k, s[k]))
+    formula = [k for k in off if facts['rank'] and (k == 'SV VOID' or all(near(k, s) for s in having.values()))]
+    the = lambda names, last=' and ': last.join('the wiki' if n == 'wiki' else n for n in names)
+    same, lacking = the(w for w in wrong if not wrong[w]), the((w for w in found if w not in having), ' or ')
+    said = ['Cannot be upgraded' if facts.get('fixed') else '', ', '.join(off[k] for k in off if k not in formula), 'From the game: ' + ', '.join(off[k] for k in formula) if formula else ''] + [f'Same as {same}' if same else '', f'No stats on {lacking}' if lacking else '',
+                                                     '' if 'site' in facts else 'EQL Lookup not checked yet',
+                                                     'Added: ' + ', '.join(f'{k} from {v}' for k, v in more.items()) if more else '']
+    # an Amplification is always the item's own: another name there means one of the two was misread
+    return not lacking and len(formula) == len(off) and 'Amplification' not in more, '  ·  '.join(filter(None, said))
+
+
+def is_new(facts):
+    """Did the window show stats that the wiki or EQL Lookup have otherwise, or not at all?"""
+    name = wiki_name(facts)
+    wiki, site = wiki_stats(name, facts['rank'], facts['amp']), facts.get('site')
+    return wiki is None and not site or any(differences(_read(facts), {'': stats}) for stats in (wiki, site) if stats is not None)
+
+
+def looked_up(name, rank, page, read=None):
+    """The line about an item's stats for /say lookup. page = its page on EQL Lookup or None; read = facts of its window at that +, if you read it."""
+    if read:
+        return 'Your item window: ' + compare({**read, 'site': site_stats(page, rank, read['amp'])})[1]
+    wiki, site = wiki_stats(name, rank), site_stats(page, rank)
+    if wiki is None or site is None:
+        return 'Stats: ' + ('neither the wiki nor EQL Lookup has them' if wiki == site else f'only on {"EQL Lookup" if wiki is None else "the wiki"}')
+    return 'Stats on EQL Lookup' + (f', worked out for +{rank}' if rank else '') + ': ' + (', '.join(differences(site, {'wiki': wiki}).values()) or 'same as the wiki')
+
+
 def fold(rows, n):
     """The first n rows; the others under a closed row."""
     return rows if len(rows) <= n + 1 else rows[:n] + [(f'{len(rows) - n} more', '', '', '', None, rows[n:])]
 
 
-def sections(item, own, ground=None):
+def sections(item, own, ground=None, reads=(), lore=None):
     """[(heading, [(text, detail, level, chance, action, [child rows])])]; action = ('way'|'quest'|'item', what) or None."""
     way = lambda at: at and ('way', f'/way {at[0]}, {at[1]}')
     out = []
     if ground:
         out.append(('On the ground  ·  saved by you', fold([(zone, f'{n}×' if n > 1 else '', '', '', way((round(a), round(b))), [])
                                                            for zone, a, b, n in ground['spots']], 10)))
+    if lore:
+        out.append(('Lore', [(t, '', '', '', None, []) for t in lore[1].split('\n')]))
+    if reads:
+        rows = []
+        for rank, amp, t, facts in reads:
+            kids = [(k.capitalize() if len(k) > 3 and k[:3] != 'SV ' else k, v + (f' +{h}' if h else '')) for k, (v, h) in facts['stats'].items()]
+            more = added(facts)
+            kids += [(f'{k} effect', v + (f'  ·  added, from {more[x]}' if (x := 'Proc' if k == 'Combat' else k) in more else '')) for k, v in facts['effects'].items()] + [(f'{k} Exaltation', v) for k, v in facts['exaltations'].items()]
+            kids += [('Holds up to', facts['holds'])] if facts.get('holds') else []
+            kids += [(k.capitalize(), facts[k]) for k in ('skill', 'size', 'slots', 'class', 'race', 'flags') if facts[k]]
+            rows.append((f'{"Cannot be upgraded" if facts.get("fixed") else f"+{rank}"}{", amplified" if amp else ""}  ·  {datetime.fromtimestamp(t).strftime("%b %d")}', compare(facts)[1], '', '', None, [(k, v, '', '', None, []) for k, v in kids]))
+        out.append(('Read from the item window', rows))
     if own:
         rows = sorted(own['src'].items(), key=lambda r: (-r[1], r[0]))
         when = datetime.fromtimestamp(own['last']).strftime('%b %d')
@@ -347,7 +505,7 @@ class ItemTab:
         """open_quest(title) shows a quest of the catalog; copy(command, button) puts it on the clipboard."""
         self.lock, self.open_quest, self.copy = lock, open_quest, copy
         self.icon = lambda name, size=18: ''   # set by the app once the game's folder is known
-        self.classes, self.counts, self.where, self.names, self.own, self.ground = [], {}, {}, {}, {}, {}
+        self.classes, self.counts, self.where, self.names, self.own, self.ground, self.reads, self.lore = [], {}, {}, {}, {}, {}, {}, {}
         self.best, self.mine = {}, {}   # item key -> (your +, amplified?); item name -> its numbers at that +
         self.stamp = self.shown = self._later = None
         self.pool, self.actions = [], {}
@@ -359,7 +517,7 @@ class ItemTab:
         self.text, self.show_var = tk.StringVar(), tk.StringVar(value=ALL)
         self.slot, self.cls = tk.StringVar(value=ANY_SLOT), tk.StringVar(value=ANY_CLASS)
         ttk.Entry(bar, textvariable=self.text, width=30).pack(side='left')
-        for var, values, w in ((self.show_var, [ALL, HELD, LOOTED, GROUND], 14), (self.slot, [ANY_SLOT, *(s.capitalize() for s in SLOTS)], 12),
+        for var, values, w in ((self.show_var, [ALL, HELD, LOOTED, GROUND, READ, NEW], 14), (self.slot, [ANY_SLOT, *(s.capitalize() for s in SLOTS)], 12),
                                (self.cls, [ANY_CLASS, MY_CLASSES, *sorted(CLASSES.values())], 14)):
             box = ttk.Combobox(bar, textvariable=var, values=values, width=w, state='readonly')
             box.pack(side='left', padx=(8, 0))
@@ -438,12 +596,12 @@ class ItemTab:
         self.stamp, self.counts, self.names, self.where, self.classes, self.best = stamp, counts, names, where, list(classes), best
         if db is not None:
             with self.lock:
-                self.own, self.ground = looted(db), grounds(db)
+                self.own, self.ground, self.reads, self.lore = looted(db), grounds(db), read_items(db), read_lore(db)
         known = by_key()
-        extra = {k: o['name'] for k, o in (self.ground | self.own).items()} | names   # yours, but not on the wiki
+        extra = {k: r[0] for k, r in self.lore.items()} | {k: r[0][3]['name'] for k, r in self.reads.items()} | {k: o['name'] for k, o in (self.ground | self.own).items()} | names   # yours, but not on the wiki
         self.pool = sorted(items() + [parse(blank(n)) for k, n in extra.items() if k not in known], key=lambda i: i['name'].lower())
         self.by_name = {i['name']: i for i in self.pool}
-        self.mine = {i['name']: numbers(i, *best[i['key']]) for i in self.pool if i['key'] in best and i['slots']}
+        self.mine = {i['name']: numbers(i, *best[i['key']], self.reads.get(i['key'], ())) for i in self.pool if i['key'] in best and i['slots']}
         self.fill()
         self.show(True)
 
@@ -464,7 +622,8 @@ class ItemTab:
         cls, slot = self.cls.get(), self.slot.get()
         found = search(self.pool, self.text.get(), self.classes if cls == MY_CLASSES else () if cls == ANY_CLASS else [cls],
                        None if slot == ANY_SLOT else slot.upper(),
-                       {HELD: self.counts, LOOTED: self.own, GROUND: self.ground}.get(self.show_var.get()))
+                       {HELD: self.counts, LOOTED: self.own, GROUND: self.ground, READ: self.reads | self.lore,
+                        NEW: {k for k, rows in self.reads.items() if any(is_new(r[3]) for r in rows)} if self.show_var.get() == NEW else ()}.get(self.show_var.get()))
         num = lambda i: self.mine.get(i['name'], i['num'])   # what you hold counts at its own +
         if self.order != 'name' or self.reverse:
             found.sort(key={'name': lambda i: i['name'].lower(), 'slot': lambda i: i['slots'], 'held': lambda i: self.counts.get(i['key'], 0)}.get(
@@ -517,12 +676,13 @@ class ItemTab:
             self.slider.set(rank, tell=False)
             self.amp.set(amp)
         self.up.pack_forget()
-        if item['slots']:
+        cannot = fixed(self.reads.get(item['key'], ()))
+        if item['slots'] and not cannot:
             self.up.pack(fill='x', pady=(10, 0), before=self.tiles)
         flags = panel(item['stats'])[0]
         self.pic.config(image=self.icon(name, 40))
         self.title.config(text=name)
-        self.sub.config(text='  ·  '.join(x for x in (item['era'], flags) if x) or ('' if item['stats'] else 'No item page on the wiki: this is only what your log and bags say'))
+        self.sub.config(text='  ·  '.join(x for x in (item['era'], flags, 'Cannot be upgraded' if cannot else '') if x) or ('' if item['stats'] else 'No item page on the wiki: this is only what your log and bags say'))
         self.draw_stats()
         self.draw_sources(item, fresh)
 
@@ -531,14 +691,16 @@ class ItemTab:
         item = self.by_name.get(self.shown)
         if not item:
             return
-        rank, amp = self.rank.get() if item['slots'] else None, self.amp.get()
+        reads = self.reads.get(item['key'], ())
+        rank, amp = self.rank.get() if item['slots'] and not fixed(reads) else None, self.amp.get()
         yours = self.best.get(item['key'])
-        _, tiles, rows = panel(item['stats'], rank, amp)
+        read, (tiles, rows) = read_at(item, reads, rank, amp), best_panel(item, reads, rank, amp)
         self.up_text.config(text=f'+{rank or 0}')
         self.amp_box.state(['!disabled' if rank == TOP else 'disabled'])
-        guess = rank == TOP and amp and not item['num'].get('DMG')
+        guess = rank == TOP and amp and not item['num'].get('DMG') and not read
         put(self.up_note, foreground='#8a909c' if guess else catalog.GOOD, text='Amplified armor is not checked in game yet' if guess else
-            f'Yours is +{yours[0]}' + (', amplified' if yours[1] else '') if yours else '')
+            '  ·  '.join(filter(None, (f'Yours is +{yours[0]}' + (', amplified' if yours[1] else '') if yours else '',
+                                      f'read in the game {datetime.fromtimestamp(read[0]):%b %d}' if read else 'worked out by a formula' if rank else ''))))
         for n, (label, value, heroic) in enumerate(tiles):
             if n == len(self.tile_pool):
                 box = ttk.Frame(self.tiles, style='Tile.TFrame', padding=(10, 5))
@@ -593,7 +755,7 @@ class ItemTab:
                 self.actions[iid] = action
             for k in kids:
                 add(iid, k, False)
-        found = sections(item, self.own.get(item['key']), self.ground.get(item['key']))
+        found = sections(item, self.own.get(item['key']), self.ground.get(item['key']), self.reads.get(item['key'], ()), self.lore.get(item['key']))
         for head, rows in found:
             top_row = self.src.insert('', 'end', text=head, open=True, tags=('session',))
             for r in rows:

@@ -35,7 +35,8 @@ RE_OFFER = re.compile(r'^You offered (\d+) (.+) to (.+)\.$')
 RE_CHATTER = re.compile(r"\b[Mm]aster[.!,]|oh great one|my shop,|^(?:Hi there|Hello there|Greetings), \w+\. (?:Just browsing|How about a nice|You look like you could use)|"
                         r"I'll give you .* (?:for|per) |That'll be |not interested in (?:trading|buying)|have your own merchants\?|own lands\. Now get lost|much less sell to")
 RE_ACTING = re.compile(r'(?: [a-z]+ly)? [a-z]+s(?: \w+)* and$')   # 'Abe suddenly gasps and says'
-PLACE = 120         # s after /say ground in which a /loc is the spot of that item
+PLACE = 120         # s after /say ground, or a kill, in which a /loc is the spot of that item or mob
+SPOT = 20           # two /loc closer than this are the same place
 ANSWER = 3          # s within which an NPC answers what you said or gave it
 AGGRO = 10          # s from its threat to the first blow
 HOWS = ('said', 'gave', 'attack', 'fight', 'death', '')   # what set a line off; '' = not known
@@ -56,6 +57,9 @@ CREATE TABLE IF NOT EXISTS factions (visit INTEGER, t REAL, faction TEXT, src TE
 CREATE TABLE IF NOT EXISTS speech (visit INTEGER, t REAL, npc TEXT, how TEXT, cue TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS resists (visit INTEGER, t REAL, mob TEXT, spell TEXT, school TEXT, resisted INTEGER);
 CREATE TABLE IF NOT EXISTS ground (visit INTEGER, t REAL, item TEXT, a REAL, b REAL, z REAL);
+CREATE TABLE IF NOT EXISTS spawns (zone TEXT, mob TEXT COLLATE NOCASE, a REAL, b REAL, z REAL);
+CREATE TABLE IF NOT EXISTS item_reads (name TEXT COLLATE NOCASE, rank INTEGER, amp INTEGER, t REAL, facts TEXT, PRIMARY KEY (name, rank, amp));
+CREATE TABLE IF NOT EXISTS item_lore (name TEXT COLLATE NOCASE PRIMARY KEY, t REAL, text TEXT);
 CREATE TABLE IF NOT EXISTS players (name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS resume (char TEXT PRIMARY KEY, token TEXT);
 CREATE TABLE IF NOT EXISTS labels (mob TEXT PRIMARY KEY, named INTEGER);
@@ -107,6 +111,7 @@ class Recorder:
         self.seen = {}         # lower-case mob -> [first, last line, damage taken, melee hits, their sum, biggest, all damage done]
         self.died = {}         # lower-case mob -> [last death, rowid of its stats]
         self.placed = None     # (what you said, a, b) of a ground item just saved, for the app to take
+        self.spotted = None    # (base zone, mob, a, b, z) of a /loc after a kill: the app asks if it spawns there
         self.changes = 0       # goes up with every change, so the UI knows when to redraw
         self.loot_changes = 0  # the same for loot alone
         self.fac_changes = 0   # and for factions
@@ -145,6 +150,9 @@ class Recorder:
                 self._add('ground', t, self.ground[1], *map(float, m.groups()))
                 self.placed = self.ground[1], float(m[1]), float(m[2])
                 self.ground = 0, ''
+            elif t - self.corpse[0] <= PLACE:
+                self.spotted = version(self.zone)[0], self.corpse[1], *map(float, m.groups())
+                self.corpse = 0, ''   # one question per kill
         elif " '" in msg and (m := RE_SAY.match(msg)) and not RE_LOOKUP.match(msg):
             self.said = t, m[1]
         elif " '" in msg and (m := RE_SPEECH.match(msg)):
@@ -278,6 +286,8 @@ class Recorder:
 
     def _add(self, table, t, *row):
         self.db.execute(f'INSERT INTO {table} VALUES (?,?{",?" * len(row)})', (self.visit, t, *row))
+        if table == 'kills':
+            self.corpse = t, row[0]
         self.changes += 1
         self.loot_changes += table in ('loot', 'ground')
         self.fac_changes += table == 'factions'
@@ -285,6 +295,7 @@ class Recorder:
 
     def _quiet(self):
         self.ground = 0, ''   # (when, item) of a /say ground that waits for its /loc
+        self.corpse = 0, ''   # (when, mob) of the last kill, for a /loc after it
         self.said, self.gave, self.fell = (0, ''), (0, '', []), (0, '')   # (when, what you said), (when, to whom, [items]), (when, who died)
         self.fought, self.spoke = {}, {}   # lower-case name -> last blow given or taken; -> (when, how, cue) of its last answer to you
         self.waiting = []   # [(t, npc, text)] with no trigger so far: a threat, if a fight with it starts
@@ -557,6 +568,9 @@ def view(db, base, key=None):
                 d[2] += qty
                 d[3], d[4] = min(d[3], plus), max(d[4], plus)
     crawl = bool(key) and key[0] == 'crawl'
+    spots = {}
+    for mob, *at in db.execute('SELECT mob, a, b, z FROM spawns WHERE zone=? ORDER BY rowid', (base,)):
+        spots.setdefault(mob.lower(), []).append(tuple(at))
     rows = []
     for k, m in mobs.items():
         lv = levels.get(k, ())
@@ -565,7 +579,7 @@ def view(db, base, key=None):
                      'level': f'{min(lv)}–{max(lv)}' if len(lv) > 1 else str(*lv),
                      # over every version at once a count says nothing: each has its own mobs
                      'spawn': spawn_label(seen, counted, k in named, crawl) if key and counted and m['kills'] else '',
-                     'stats': mob_stats(stats.get(k)), 'resists': held.get(k, []), 'drops': drops(m['loot'])})
+                     'stats': mob_stats(stats.get(k)), 'resists': held.get(k, []), 'drops': drops(m['loot']), 'spawns': spots.get(k, [])})
     rows.sort(key=lambda r: (not r['kills'], not r['named'], -r['kills'], r['name'].lower()))
     return {'visits': vs, 'mobs': rows,
             'encounters': [{**e, 'loot': sorted(([d[0], len(d[1]), *d[2:]] for d in e['loot'].values()),
@@ -612,6 +626,26 @@ def speech(db, me=''):
 
 
 # ---- your corrections (kept when a log is read again) ----
+def spawns(db, zone, mob):
+    """[(a, b, z)] where you said a mob spawns in a base zone."""
+    return db.execute('SELECT a, b, z FROM spawns WHERE zone=? AND mob=? ORDER BY rowid', (zone, mob)).fetchall()
+
+
+def spawn_known(db, zone, mob, *at):
+    return any(all(abs(x - y) < SPOT for x, y in zip(s, at)) for s in spawns(db, zone, mob))
+
+
+def add_spawn(db, zone, mob, *at):
+    if not spawn_known(db, zone, mob, *at):
+        db.execute('INSERT INTO spawns VALUES (?,?,?,?,?)', (zone, mob, *at))
+        db.commit()
+
+
+def drop_spawn(db, zone, mob, *at):
+    db.execute('DELETE FROM spawns WHERE zone=? AND mob=? AND a=? AND b=? AND z=?', (zone, mob, *at))
+    db.commit()
+
+
 def tag_visit(db, visit, mode):
     db.execute('UPDATE visits SET tag=? WHERE id=?', (mode, visit))
     db.commit()
@@ -718,6 +752,40 @@ if __name__ == '__main__':
             rec.feed(ln)
     assert db.execute('SELECT item, a, b, z FROM ground').fetchall() == [('Rat Ear +1', 143.93, -513.69, 27.25)]
     assert rec.placed == ('Rat Ear +1', 143.93, -513.69)
+
+    # spawn points: the first /loc after a kill is only a question; what you confirm stays when the log is read again
+    for _ in range(2):
+        p, asked = Parser('Hero'), []
+        rec = Recorder(db, p, 'Hero_server')
+        for ln in '''\
+00:00 You have entered Fen 2 (Refined).
+00:10 Your Location is 1.00, 2.00, 3.00
+00:20 You have slain a fen rat!
+00:25 You have slain a fen snake!
+00:30 Your Location is 10.50, -20.00, 3.00
+00:31 Your Location is 11.00, -20.00, 3.00
+01:00 You have slain a fen rat!
+01:01 You say, 'ground Rat Tail'
+01:02 Your Location is 5.00, 5.00, 5.00
+01:03 Your Location is 6.00, 6.00, 6.00
+02:00 You have slain a fen rat!
+04:01 Your Location is 7.00, 7.00, 7.00
+05:00 You have slain a fen rat!
+05:01 You have entered Town.
+05:02 Your Location is 8.00, 8.00, 8.00'''.splitlines():
+            ln = f'[Tue Dec 22 09:{ln[:5]} 2026] {ln[6:]}'
+            p.feed(ln)
+            rec.feed(ln)
+            if rec.spotted:
+                asked.append(rec.spotted)
+                rec.spotted = None
+        assert asked == [('Fen', 'a fen snake', 10.5, -20, 3), ('Fen', 'a fen rat', 6, 6, 6)], asked
+        for q in asked:
+            add_spawn(db, *q)
+    add_spawn(db, 'Fen', 'A fen snake', 90, 0, 3)
+    assert spawns(db, 'Fen', 'a fen snake') == [(10.5, -20, 3), (90, 0, 3)] and spawn_known(db, 'Fen', 'a fen snake', 0, -10, 3)
+    drop_spawn(db, 'Fen', 'a fen snake', 10.5, -20, 3)
+    assert spawns(db, 'Fen', 'a fen snake') == [(90, 0, 3)] and not spawns(db, 'Town', 'a fen snake')
 
     # HP and hits: damage shields count, heals come off, and two of one name at once are left out
     lines = '''\

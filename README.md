@@ -114,9 +114,13 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   Quests tab or a right-click on the alert. Right-click it for the
   sound, how long it stays, common items (left out at first), or to stop alerts for one quest.
   `/say lookup` and a linked item shows which mobs drop that item and every quest for it, for any class,
-  completed or not. Others nearby can see what you say.
+  completed or not. It also asks EQL Lookup (only the name you looked up is sent): mobs only that site knows, a line that says where its stats and
+  the wiki's differ (or those of the item window, if you read it with the item reader), and an **EQL** button for the page. Others nearby can see what you say.
 - **Ground items**: `/say ground` and a linked (or typed) item, then `/loc` where it lies within two minutes. The spot is saved with the zone:
   `/say lookup` shows it, and Database → Items has it with a `/way` to copy (pick **Ground items** to see all of them).
+- **Spawn points**: with quest alerts on, type `/loc` within two minutes after a mob died and the alert asks if it spawns there. Only
+  **Yes** saves the spot (say no if you pulled it somewhere else first); without an answer it goes away after 30 seconds. Database → NPC shows a mob's
+  spawn points with a `/way` to copy; right-click the mob to remove one. They stay on your PC.
 - **Link players**: see the damage of players too far away for your log. **New room** makes a code and copies a chat line with it: paste it in
   group chat and everybody there with the app is asked to join (tells, raid and guild chat work too). Each app then
   sends its own damage to a small relay every few seconds and gets the others'. In a raid, crawl
@@ -127,6 +131,13 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   account, see `relay/README.md` to run your own (enter its https address as the room code). New rooms are made
   from the code you entered last. Off until you use it. Healing and damage taken still come from your own log. Everybody needs v0.10
   or newer for this; older apps in the room are matched by zone and time alone.
+- **Share data** (off until you turn it on): helps to fill [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev), a searchable database of items and NPCs, with
+  what your log sees. After you leave a zone, and are out of combat for a minute, one small report about that visit goes out in the background. Without a connection
+  it waits and goes later. You need a key from whoever runs the site. **Preview** shows every report word for word, before you turn anything on.
+  - Sent: the zone and its version, the day, whether you were in a group, how often each NPC died, its loot, chests, and each item's ID in the game once, as far as your loot filter and inventory files have it.
+  - Untick **Only kills and loot** to also send levels and health of NPCs, their hardest melee hit, faction changes, and items you saved with `/say ground` with their spot.
+  - Never sent: your character's name, other players, pets, chat, what NPCs say, your damage. A one-word name the wiki does not know could be a player, so it stays on your PC.
+  - As with any website, the site sees your internet address and the time when you send; that is soon after you leave a zone.
 - **Epic tracker**: a second overlay listing the Epic 1.0 quest items for the zone you are in,
   your classes first (read from `/who`), with a ✓ on items you have. "Have" comes from the
   game's inventory export (type `/outputfile inventory` in game) plus what you looted, merged, destroyed or handed in since.
@@ -153,6 +164,15 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
     in your loot filter or inventory export: those files have the item id it needs). A dungeon crawl is only recognised
     once completed; tag one you left early yourself.
   - Saved in `.eq-log-parser.db` in your user folder.
+- **Item reader** (Overlays → Item reader, test version): puts a see-through frame over the game. Drag an item window into it
+  and hold still: about three seconds later its stats are saved and compared with the wiki and [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev).
+  Green = saved, same as both; gold = saved, but new or different, with what each of them says. From +1 on the item window
+  counts as right, because both sites only work a + out by a formula: gold then means a stat is missing on one side, or a number is too far off for the formula. An exaltation from another item is named: its
+  effect is not the item's own; red = not saved, with the reason. Leave the window's top and "Size:" line in view and only
+  one item window in the frame. Click the Lore tab to save that text too. What you read is under **Database > Items**, filter **Items I read**;
+  **New data** leaves only those where the wiki or EQL Lookup has other numbers, or none. It looks at that part of the
+  screen only while the frame is open, uses the text recognition built into Windows, and sends only the item's name, to get its
+  page from EQL Lookup.
 - **Database > Items tab**: about 12,000 items from the [EQ Legends wiki](https://eqlwiki.com), plus anything in your own log it lacks.
   - Search by name, effect, mob or zone; filter by slot, class, and what you hold or looted; click a column to sort (best first).
   - An item shows its stats and where yours is, then: what you looted it from, its quests (reward, hand in or only
@@ -161,7 +181,8 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
     Double-click an item in the NPC or Quests tab to open it here.
   - **+ slider**: the stats at +0 to +11, starting at your own + (from the inventory export), with a box for a filled Amplification
     slot at +11. The rules are those of the wiki's slider, checked against item windows of two +11 weapons in game; amplified
-    armor and items that list their own Void resist are not confirmed. Damage bonus is for character level 55.
+    armor and items that list their own Void resist are not confirmed. At a + you read with the item reader, it shows the numbers of your item window instead.
+    An item whose window says it cannot be upgraded gets no slider. Damage bonus is for character level 55.
   - The app itself never contacts the wiki for this;
     `tools/build_items.py` rebuilds the list. Wiki content is CC BY-NC-SA 4.0 and must stay free.
 - **Database > Quests tab + quest tracker**: about 900 quests from the [EQ Legends wiki](https://eqlwiki.com).
@@ -225,4 +246,4 @@ Windows SmartScreen may warn on first run because the exe is unsigned: **More in
 - App log (**App logs** button): `%LOCALAPPDATA%\EQ Log Parser\logs\app.log` for the exe,
   `logs\app.log` from source. The status bar at the bottom shows an error count when errors occur; click it to open the folder.
 
-Self-tests: `py -3.13 eqlog.py`, `py -3.13 link.py` and `py -3.13 mobdb.py` (each prints `ok`).
+Self-tests: `py -3.13 eqlog.py`, `py -3.13 link.py`, `py -3.13 share.py` and `py -3.13 mobdb.py` (each prints `ok`).

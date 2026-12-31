@@ -24,6 +24,7 @@ from icons import Icons
 import dbtab
 import epic
 import factions
+import itemread
 import itemtab
 import link
 import mobdb
@@ -32,11 +33,12 @@ import raids
 import catalog
 import quests
 import resume
+import share
 import timers
 import update
 from overlay import CustomizeWindow, EpicOverlay, Overlay, QuestOverlay, load_cfg, save_cfg, short
 
-__version__ = '0.10.0'
+__version__ = '0.10.0.11'
 LOG_DIR = r'D:\EverQuest Legends\Logs'
 BREAK_COLS = ('Damage', 'DPS', '%', 'Hits', 'Max', 'Crit %', 'Avg', 'Proc %', 'Healing', 'Taken')
 BREAK_W = (85, 60, 45, 50, 65, 55, 60, 55, 75, 75)
@@ -420,7 +422,7 @@ class App:
         self.epic, self.inventory, self.custom, self.quest_ov = None, None, None, None
         self.progress = quests.Progress()
         self.lock = threading.Lock()
-        self.timer_ov = self.boss_ov = self.alerts_win = self.quest_al = None
+        self.timer_ov = self.boss_ov = self.alerts_win = self.quest_al = self.item_reader = None
         self.quest_seen = deque(maxlen=20)   # questalert.watch() of new lines, for poll_alerts
         self.alerts = alerts.Alerts()
         self.bank, self.bank_win, self.game_dir = bankui.Watch(), None, ''
@@ -452,7 +454,7 @@ class App:
         ctl = ttk.Frame(root)
         ctl.place(in_=sections, relx=1.0, x=-10, y=6, anchor='ne')   # follows the tab row below the update banner
         self.show_dps, self.show_epic, self.show_quest, self.show_timers, self.show_bosses, self.show_qalert = (tk.BooleanVar(value=False) for _ in range(6))
-        self.alerts_on = tk.BooleanVar(value=self.alerts.s['on'])
+        self.alerts_on, self.show_reader = tk.BooleanVar(value=self.alerts.s['on']), tk.BooleanVar(value=False)
         self.click_through = tk.BooleanVar(value=False)
         ov = ttk.Menubutton(ctl, text='Overlays')
         m = tk.Menu(ov, tearoff=0)
@@ -461,8 +463,9 @@ class App:
         m.add_checkbutton(label='Quest tracker', variable=self.show_quest, command=self.toggle_quest)
         m.add_checkbutton(label='Respawn timers', variable=self.show_timers, command=self.toggle_timers)
         m.add_checkbutton(label='Raid bosses left', variable=self.show_bosses, command=self.toggle_bosses)
-        m.add_checkbutton(label='Quest alerts (/con, loot, /say lookup, /say ground)', variable=self.show_qalert, command=self.toggle_qalert)
+        m.add_checkbutton(label='Quest alerts (/con, loot, /say lookup, /say ground, /loc)', variable=self.show_qalert, command=self.toggle_qalert)
         m.add_checkbutton(label='Alerts', variable=self.alerts_on, command=self.toggle_alerts)
+        m.add_checkbutton(label='Item reader (saves the stats of an item window)', variable=self.show_reader, command=self.toggle_reader)
         m.add_separator()
         m.add_command(label='Customize alerts…', command=self.customize_alerts)
         m.add_command(label='Customize DPS meter…', command=self.customize)
@@ -487,6 +490,10 @@ class App:
         self.link_btn.pack(side='left', padx=(6, 0))
         if (c := load_cfg().get('link', {})).get('on'):
             self.link.start(c.get('code', ''))
+        self.share, self.share_win = share.Share(self), None   # off until you turn it on
+        self.share_btn = ttk.Button(ctl, text='Share data', command=self.share_data)
+        self.share_btn.pack(side='left', padx=(6, 0))
+        share.begin(self.share)
         ttk.Button(ctl, text='Open log…', command=self.open).pack(side='left', padx=(6, 0))
         ttk.Button(ctl, text='App logs', command=lambda: os.startfile(applog.LOG_DIR)).pack(side='left', padx=(6, 0))
         self.sections = sections
@@ -710,8 +717,15 @@ class App:
         else:
             self.quest_al = questalert.QuestAlert(self.root, self.show_quest_window, self._qalert_closed, sample)
             self.quest_al.completed, self.quest_al.on_complete = self.quest_tab.completed, self.quest_tab.mark_complete
+            self.quest_al.on_spawn = self.save_spawn
             self.show_qalert.set(True)
             self._remember_overlay(True, 'quest_alert_open')
+
+    def save_spawn(self, spot):
+        with self.lock:
+            mobdb.add_spawn(self.db, *spot)
+            if self.recorder:
+                self.recorder.changes += 1   # redraws the NPC tab
 
     def _qalert_closed(self):
         self.quest_al = None
@@ -728,6 +742,12 @@ class App:
         al = self.quest_al
         while self.quest_seen:
             kind, name = self.quest_seen.popleft()
+            if kind == 'spawn':
+                if al and al.spawns and self.recorder:
+                    with self.lock:
+                        known = mobdb.spawn_known(self.db, *name)
+                    al.ask_spawn(name, known)
+                continue
             if not al or kind != 'placed' and not al.wants(kind, name):
                 continue
             if kind == 'ground':
@@ -740,11 +760,14 @@ class App:
             tracked = self.progress.active(char, classes)
             how = {'classes': classes, 'skip': al.skip, 'common': al.common,
                    'first': next((t for t in catalog.BY_TITLE if quests.TITLES.get(t, t) == tracked), None)}
-            if kind in ('lookup', 'placed'):
-                own, ground, note = {}, {}, None
+            if kind in ('lookup', 'placed', 'site'):
+                own, ground, note, reads = {}, {}, None, {}
                 if self.recorder:
                     with self.lock:
-                        own, ground = itemtab.looted(self.db), itemtab.grounds(self.db)
+                        own, ground, reads = itemtab.looted(self.db), itemtab.grounds(self.db), itemtab.read_items(self.db)
+                if kind == 'site':
+                    self.site_answer(al, *name, own, ground, reads)
+                    continue
                 if kind == 'placed':
                     name, a, b = name
                     kind, note = 'ground', f'Saved at {a:.0f}, {b:.0f}. No quest on the wiki names it.'
@@ -752,6 +775,8 @@ class App:
                     al.alert(kind, item, questalert.lookup_rows(item, counts, classes, how['first']), source=questalert.sources(
                         item, own.get(epic.item_key(item), {}).get('src', {}), self.current_zone(),
                         ground.get(epic.item_key(item), {}).get('spots', ())), note=note)
+                    if kind == 'lookup':
+                        threading.Thread(target=self.ask_site, args=(item, share.settings().get('site', share.SITE)), daemon=True).start()
                 continue
             if kind == 'item':
                 rows = questalert.item_rows(name, counts, **how)
@@ -765,7 +790,34 @@ class App:
         if al:
             al.tick()
 
+    def ask_site(self, item, site):
+        """In a thread: what EQL Lookup has about an item, for quest_alerts()."""
+        try:
+            url, page = share.ask(mobdb.split_plus(item)[0], site)
+        except (OSError, ValueError) as e:
+            log.warning('EQL Lookup did not answer about %s: %s', item, e)
+            url = page = False
+        self.quest_seen.append(('site', (item, url, page)))
+
+    def site_answer(self, al, item, url, page, own, ground, reads):
+        key, (name, rank) = epic.item_key(item), mobdb.split_plus(item)
+        read = next((facts for r, _, _, facts in reads.get(key, ()) if r == rank and facts['name'].lower() == name.lower()), None)
+        al.answer(item, questalert.sources(item, own.get(key, {}).get('src', {}), self.current_zone(), ground.get(key, {}).get('spots', ()), page['drops'] if page else ()),
+                  'EQL Lookup did not answer.' if page is False else itemtab.looked_up(name, min(rank, itemtab.TOP), page, read), [('EQL', url)] if url else [])
+
     # ---- respawn timers and alerts ----
+    def toggle_reader(self):
+        """Not opened again at the next start: it looks at the screen, so only when you ask."""
+        if self.item_reader:
+            self.item_reader.close()
+        else:
+            self.item_reader = itemread.Reader(self.root, self, self._reader_closed)
+            self.show_reader.set(True)
+
+    def _reader_closed(self):
+        self.item_reader = None
+        self.show_reader.set(False)
+
     def toggle_timers(self):
         if self.timer_ov:
             self.timer_ov.close()
@@ -889,6 +941,20 @@ class App:
             self.link_btn.config(text=text)
         if self.link_win and self.link_win.top.winfo_exists():
             self.link_win.show()
+
+    # ---- sharing with EQL Lookup ----
+    def share_data(self):
+        if self.share_win and self.share_win.top.winfo_exists():
+            self.share_win.top.lift()
+        else:
+            self.share_win = share.ShareWindow(self.root, self.share)
+
+    def show_share(self):
+        text = 'Share data' if not self.share.on else 'Sharing: problem' if self.share.failed else 'Sharing'
+        if self.share_btn['text'] != text:
+            self.share_btn.config(text=text)
+        if self.share_win and self.share_win.top.winfo_exists():
+            self.share_win.show()
 
     # ---- big bank window ----
     def set_bank(self, on):
@@ -1133,6 +1199,10 @@ class App:
                                 if parser.live and self.quest_al:
                                     self.quest_seen.append(('placed', rec.placed))
                                 rec.placed = None
+                            if rec and rec.spotted:
+                                if parser.live and self.quest_al:
+                                    self.quest_seen.append(('spawn', rec.spotted))
+                                rec.spotted = None
                         except sqlite3.Error:
                             log.exception('Mob database error; not recording until the app is restarted')
                             rec = None
@@ -1618,6 +1688,7 @@ class App:
     def tick(self):
         try:
             self.show_link()
+            self.show_share()
             self._tick()
         except Exception:
             log.exception('UI update failed')
