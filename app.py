@@ -519,6 +519,7 @@ class App:
         data.add(self.quest_tab.frame, text='Quests')
         self.item_tab = itemtab.ItemTab(data, make_tree, self.lock, self.quest_tab.copy_way)
         data.add(self.item_tab.frame, text='My items')
+        self.item_tab.ask = lambda name: share.ask(name, share.settings().get('site', share.SITE))[1]
         self.db_tab.copy = self.quest_tab.copy_way
         self.db_tab.open_item = self.quest_tab.catalog.open_item = self.open_item
         self.quest_tab.catalog.open_quest = self.open_quest
@@ -1854,6 +1855,7 @@ class App:
                 self.progress.mark_held(qd['char'], self.bag)
             qd['bag'] = stamp
             self.quest_tab.set_char(qd['char'], qd['classes'], self.exports, self.bag, counts, stamp, where)
+            self.quest_tab.catalog.set_zone(self.current_zone())
             self.quest_tab.catalog.set_loot(catalog.recent_loot(p.sessions))
             if self.quest_ov:
                 self.quest_ov.exports, self.quest_ov.bag, self.quest_ov.where = self.exports, self.bag, where

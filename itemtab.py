@@ -2,7 +2,9 @@
 Facts come from item_data.py and quest_catalog.py, which quest alerts, the item reader and sharing use too, and the site is built from."""
 import difflib
 import json
+import queue
 import re
+import threading
 import tkinter as tk
 from datetime import datetime
 from functools import cache
@@ -10,6 +12,7 @@ from tkinter import ttk
 
 import catalog
 from epic import CLASSES, item_key, where_text
+from applog import log
 from lookup import open_page
 from mobdb import SPOT, split_plus
 
@@ -226,9 +229,9 @@ def read_at(item, reads, rank, amp):
     return next(((t, f) for r, a, t, f in reads if rank and r == rank and (r < TOP or bool(a) == bool(amp)) and f['name'].lower() == item['name'].lower()), None)
 
 
-def best_panel(item, reads, rank, amp):
-    """panel() without the flags, but the numbers of the item's window where you read it at that +: the sites only work a + out by a formula."""
-    _, tiles, rows = panel(item['stats'], rank, amp)
+def best_panel(item, reads, rank, amp, base=None):
+    """panel() without the flags (or base = site_panel()), but the numbers of the item's window where you read it at that +: the sites only work a + out by a formula."""
+    tiles, rows = base or panel(item['stats'], rank, amp)[1:]
     if not (read := read_at(item, reads, rank, amp)):
         return tiles, rows
     stats, old = read[1]['stats'], {SAME.get(t[0], t[0]): t for t in tiles}
@@ -360,6 +363,19 @@ def site_stats(page, rank, amp=False):
     return _totals([(k, *v) if isinstance(v, list) else (k, v) for k, v in zip(plus['labels'], plus['values'][n])], plus['rows'][n])
 
 
+def site_panel(page, rank, amp=False):
+    """panel() without the flags, from the item's page on EQL Lookup."""
+    plus, rows = page['plus'], [(k, v) for k, v, *_ in page['rows']]
+    if not plus or rank is None:
+        return [(*t, 0)[:3] for t in page['tiles']], rows
+    n = rank + (amp and rank == TOP)
+    new = dict(plus['rows'][n])
+    rows = [(k, new.get(k, v)) for k, v in rows]
+    if new.get('Resists') and 'Resists' not in dict(rows):
+        rows.insert(next((n for n, r in enumerate(rows) if r[0] not in ('Slot', 'Weapon')), len(rows)), ('Resists', new['Resists']))
+    return [(k, *v) if isinstance(v, list) else (k, v, 0) for k, v in zip(plus['labels'], plus['values'][n])], rows
+
+
 def differences(ours, others):
     """{'AC': 'AC 9 (wiki 7, EQL Lookup 8)'} = where one of the others {who: {stat: number}} has something else than ours."""
     out = {}
@@ -441,10 +457,52 @@ def sections(own, ground=None, reads=(), lore=None):
     return out
 
 
+def put(w, **options):
+    """Configure only what differs: an unchanged label is not drawn again."""
+    if new := {k: v for k, v in options.items() if str(w.cget(k)) != str(v)}:
+        w.config(**new)
+
+
+class PlusSlider:
+    """0 to TOP: a round handle on a line with numbered stops. Drag it, click a number or use the mouse wheel."""
+    PAD, STEP = 14, 27
+
+    def __init__(self, parent, var, on_change):
+        self.var, self.on_change = var, on_change
+        self.c = c = tk.Canvas(parent, width=2 * self.PAD + TOP * self.STEP, height=40, bg=ttk.Style().lookup('.', 'background') or '#1b1d23',
+                               highlightthickness=0, cursor='hand2')
+        c.create_line(self.PAD, 13, self.PAD + TOP * self.STEP, 13, fill='#3a4152', width=6, capstyle='round')
+        self.done = c.create_line(self.PAD, 13, self.PAD, 13, fill=catalog.ACCENT, width=6, capstyle='round')
+        self.marks = []
+        for n in range(TOP + 1):
+            x = self.PAD + n * self.STEP
+            c.create_oval(x - 2, 11, x + 2, 15, fill='#8a909c', outline='')
+            self.marks.append(c.create_text(x, 32, text=str(n), fill='#8a909c', font=('Segoe UI', 9)))
+        self.knob = c.create_oval(0, 0, 0, 0, fill='#ffffff', outline=catalog.ACCENT, width=3)
+        for event in ('<Button-1>', '<B1-Motion>'):
+            c.bind(event, lambda e: self.set(round((e.x - self.PAD) / self.STEP)))
+        c.bind('<MouseWheel>', lambda e: self.set(self.var.get() + (1 if e.delta > 0 else -1)))
+        self.set(0, tell=False)
+
+    def set(self, n, tell=True):
+        n = min(TOP, max(0, n))
+        changed = n != self.var.get()
+        self.var.set(n)
+        x = self.PAD + n * self.STEP
+        self.c.coords(self.done, self.PAD, 13, x, 13)
+        self.c.coords(self.knob, x - 9, 4, x + 9, 22)
+        for i, mark in enumerate(self.marks):
+            self.c.itemconfig(mark, fill=catalog.ACCENT if i == n else '#8a909c')
+        if tell and changed:
+            self.on_change()
+
+
 class ItemTab:
     def __init__(self, parent, make_tree, lock, copy):
         """copy(command, button) puts it on the clipboard."""
         self.lock, self.copy = lock, copy
+        self.ask = lambda name: None   # its page on EQL Lookup or None, OSError or ValueError if that does not answer; slow. Set by the app
+        self.page, self.came, self._asking = None, queue.Queue(), None   # page: a dict, None = not there yet, False = none, '' = no answer
         self.icon = lambda name, size=18: ''   # set by the app once the game's folder is known
         self.classes, self.counts, self.where, self.names, self.own, self.ground, self.reads, self.lore = [], {}, {}, {}, {}, {}, {}, {}
         self.best, self.mine = {}, {}   # item key -> (your +, amplified?); item name -> its numbers at that +
@@ -490,8 +548,36 @@ class ItemTab:
         self.sub.pack(anchor='w')
         self.site = ttk.Button(head, text='Open on EQL Lookup', command=self.open_site, state='disabled')
         self.site.pack(side='right', anchor='n')
+        self.up = ttk.Frame(right)   # the + to show the stats at
+        self.rank, self.amp = tk.IntVar(), tk.BooleanVar()
+        row = ttk.Frame(self.up)
+        row.pack(fill='x', pady=(0, 4))
+        ttk.Label(row, style='Section.TLabel', text='UPGRADE LEVEL  ·  drag the slider to see the stats at another +').pack(side='left')
+        self.up_note = ttk.Label(row, foreground=catalog.GOOD)
+        self.up_note.pack(side='left', padx=(16, 0))
+        row = ttk.Frame(self.up)
+        row.pack(fill='x')
+        self.up_text = ttk.Label(row, width=4, style='Title.TLabel')
+        self.up_text.pack(side='left')
+        self.slider = PlusSlider(row, self.rank, self.draw_stats)
+        for text, step in (('\u2212', -1), ('+', 1)):
+            b = ttk.Button(row, text=text, width=2, takefocus=False, command=lambda step=step: self.slider.set(self.rank.get() + step))
+            b.pack(side='left', padx=(0, 6) if step < 0 else (6, 0))
+            if step < 0:
+                self.slider.c.pack(side='left')
+        self.amp_box = ttk.Checkbutton(row, text='Amplified (+11 only)', variable=self.amp, command=self.draw_stats)
+        self.amp_box.pack(side='left', padx=(16, 0))
+        self.note = ttk.Label(right, style='Status.TLabel')
+        self.note.pack(anchor='w', pady=(8, 0))
+        self.tile_pool, self.fact_pool = [], []   # widgets kept and reused, so the numbers change without flashing
+        self.tiles = ttk.Frame(right)
+        self.tiles.pack(fill='x', pady=(10, 0))
+        self.tiles.columnconfigure(tuple(range(7)), minsize=104)   # so boxes stay put when a number gets longer
+        self.facts = ttk.Frame(right)
+        self.facts.pack(fill='x', pady=(8, 10))
+        self.facts.columnconfigure(1, weight=1)
         act = ttk.Frame(right)
-        act.pack(fill='x', pady=(10, 6))
+        act.pack(fill='x', pady=(0, 6))
         self.act = ttk.Button(act, style='Cell.TButton', takefocus=False, command=self.do)
         self.hint = ttk.Label(act, style='Status.TLabel')
         self.hint.pack(side='left')
@@ -500,6 +586,7 @@ class ItemTab:
         fr.pack(fill='both', expand=True)
         self.src.bind('<<TreeviewSelect>>', lambda e: self.picked())
         self.src.bind('<Double-1>', lambda e: self.src.identify_row(e.y) and self.do())
+        self.frame.bind('<Configure>', lambda e: self._wrap())
 
     # ---- data in ----
     def update(self, db, stamp, bag_stamp, counts, names, where, best, classes):
@@ -573,6 +660,11 @@ class ItemTab:
         return True
 
     # ---- one item ----
+    def _wrap(self):
+        w = max(200, self.facts.winfo_width() - 110)
+        for _, x in self.fact_pool:
+            put(x, wraplength=w)
+
     def show(self, again=False):
         """The item picked in the list; again = its own data may have changed."""
         name = next(iter(self.list.selection()), None)
@@ -586,7 +678,94 @@ class ItemTab:
         self.sub.config(text='  ·  '.join(filter(None, (f'You hold {held}: {where_text(self.where.get(item["key"]))}' if held else '', 'Amplified' if best and best[1] else '',
                                                         'Cannot be upgraded' if fixed(self.reads.get(item['key'], ())) else ''))))
         self.site.config(state='normal')
+        if fresh:
+            self.slider.set(best[0] if best else 0, tell=False)
+            self.amp.set(bool(best and best[1]))
+            self.page = None
+            if self._asking:
+                self.frame.after_cancel(self._asking)
+            self._asking = self.frame.after(250, self._fetch, name)   # not for every item you scroll past
+        self.draw_stats()
         self.draw_sources(item, fresh)
+
+    def _fetch(self, name):
+        def work():
+            try:
+                page = self.ask(name) or False
+            except (OSError, ValueError) as e:
+                log.warning('EQL Lookup did not answer about %s: %s', name, e)
+                page = ''
+            self.came.put((name, page))
+        threading.Thread(target=work, daemon=True).start()
+        self._asking = self.frame.after(50, self._arrived)
+
+    def _arrived(self):
+        while not self.came.empty():
+            name, page = self.came.get()
+            if name == self.shown:
+                self.page, self._asking = page, None
+                return self.draw_stats()
+        self._asking = self.frame.after(50, self._arrived)
+
+    def draw_stats(self):
+        """The numbers of the item shown, at the + of the slider: EQL Lookup's, or the app's own list without them."""
+        item, page = self.by_name.get(self.shown), self.page
+        if not item:
+            return
+        reads, tiles, rows, note = self.reads.get(item['key'], ()), [], [], ''
+        can = (bool(page['plus']) if page else bool(item['slots'])) and not fixed(reads)
+        rank, amp = self.rank.get() if can else None, self.amp.get()
+        read = read_at(item, reads, rank, amp)
+        if (up := can and page is not None) != bool(self.up.winfo_manager()):   # only when it changes, so it does not flash while you drag
+            self.up.pack(fill='x', pady=(10, 0), before=self.tiles) if up else self.up.pack_forget()
+        if page is None:
+            note = 'Getting its stats from EQL Lookup…'
+        else:
+            tiles, rows = best_panel(item, reads, rank, amp, site_panel(page, rank, amp) if page else None)
+            tiles, rows = list(tiles), list(rows)
+            if value := page['value'] if page else item['value']:
+                rows.append(('Sells for', value))
+            note = '' if page else 'EQL Lookup did not answer: these numbers are the app\'s own.' if page == '' else 'EQL Lookup has no page for it.'
+        put(self.note, text=note)
+        self.up_text.config(text=f'+{rank or 0}')
+        self.amp_box.state(['!disabled' if rank == TOP else 'disabled'])
+        yours = self.best.get(item['key'])
+        put(self.up_note, text='  ·  '.join(filter(None, (f'Yours is +{yours[0]}' + (', amplified' if yours[1] else '') if yours else '',
+                                                          f'read in the game {datetime.fromtimestamp(read[0]):%b %d}' if read else 'worked out by a formula' if rank else ''))))
+        for n, (label, value, heroic) in enumerate(tiles):
+            if n == len(self.tile_pool):
+                box = ttk.Frame(self.tiles, style='Tile.TFrame', padding=(10, 5))
+                box.grid(row=n // 7, column=n % 7, sticky='nsew', padx=(0, 6), pady=(0, 6))
+                name, number, gold = (ttk.Label(box, style=f'Tile{x}.TLabel') for x in ('Label', 'Value', 'Value'))
+                name.pack(anchor='w')
+                number.pack(side='left')
+                gold.config(foreground=catalog.ACCENT)
+                gold.pack(side='left')
+                self.tile_pool.append((box, name, number, gold))
+            box, name, number, gold = self.tile_pool[n]
+            for w, text in ((name, label), (number, value), (gold, f' +{heroic}' if heroic else '')):
+                put(w, text=text)
+            box.grid()
+        for n, (label, value) in enumerate(rows):
+            color = catalog.GOOD if label == 'You hold' else catalog.ACCENT if label in ('Effect', 'Focus Effect', 'Click Effect') or (
+                label == 'Class' and self.classes and usable(item, self.classes)) else '#d7dae0'
+            if n == len(self.fact_pool):
+                name, text = ttk.Label(self.facts, style='Status.TLabel'), ttk.Label(self.facts, justify='left')
+                name.grid(row=n, column=0, sticky='nw', padx=(0, 18), pady=2)
+                text.grid(row=n, column=1, sticky='w', pady=2)
+                self.fact_pool.append((name, text))
+            name, text = self.fact_pool[n]
+            put(name, text=label)
+            put(text, text=value, foreground=color)
+            name.grid()
+            text.grid()
+        for used, pool, frame in ((tiles, self.tile_pool, self.tiles), (rows, self.fact_pool, self.facts)):
+            for x in pool[len(used):]:
+                for w in x[:1] if pool is self.tile_pool else x:
+                    w.grid_remove()
+            if not used:   # a frame keeps its height when its last child goes
+                frame.config(height=1)
+        self._wrap()
 
     def draw_sources(self, item, fresh):
         top = 0 if fresh else self.src.yview()[0]
@@ -618,15 +797,15 @@ class ItemTab:
         if way:
             self.act.config(text=f'Copy {way[1]}')
             self.act.pack(side='left', padx=(0, 10), before=self.hint)
-        self.hint.config(text='or double-click the row' if way else 'Stats, drops, quests and recipes are on its EQL Lookup page.')
+        self.hint.config(text='or double-click the row' if way else 'Drops, quests and recipes are on its EQL Lookup page.')
 
     def do(self):
         if way := self.actions.get(next(iter(self.src.selection()), None)):
             self.copy(way[1], self.act)
 
     def open_site(self):
-        if self.shown:   # at the + of the one you hold
-            open_page('item', self.shown, plus=self.best.get(self.by_name[self.shown]['key']))
+        if self.shown:   # at the + of the slider
+            open_page('item', self.shown, plus=(self.rank.get(), self.amp.get()))
 
 
 if __name__ == '__main__':
@@ -655,6 +834,10 @@ if __name__ == '__main__':
         assert saves['Void'] == ('+38' if amp else '+36')
     assert grow('STR', '-12', 5) == ('-6', 0) and grow('HASTE', '+36%', 5) == ('+41%', 0) and grow('AC', '25', 6) == ('40', 0) and grow('CHARGES', '5', 9) == ('5', 0)
     assert weight('9.5', 5) == '5.3' and weight('9.5', 0) == '9.5' and weight('?', 3) == '?'
+    page = {'tiles': [['AC', '5']], 'rows': [['Slot', 'HEAD'], ['Effect', 'Haste', 'haste', 1], ['Size', 'Weight 2']], 'value': '', 'plus': {
+        'labels': ['AC', 'STR'], 'values': [['5', '+1']] * 12 + [['20', ['+9', 3]]], 'rows': [[['Size', 'Weight 2']]] * 12 + [[['Size', 'Weight 0.1'], ['Resists', 'Void +1']]]}}
+    assert site_panel(page, 11, True) == ([('AC', '20', 0), ('STR', '+9', 3)], [('Slot', 'HEAD'), ('Resists', 'Void +1'), ('Effect', 'Haste'), ('Size', 'Weight 0.1')])
+    assert site_panel(page, 11)[0][0][1] == '5' and site_panel({**page, 'plus': None}, 3) == ([('AC', '5', 0)], [('Slot', 'HEAD'), ('Effect', 'Haste'), ('Size', 'Weight 2')])
     pool = items()
     labels = lambda rank: [t[0] for t in panel(by_key()['ghoulbane'][0]['stats'], rank)[1]]
     assert labels(0) == labels(11) and 'ACCURACY' not in labels(None)   # boxes do not come and go while you drag

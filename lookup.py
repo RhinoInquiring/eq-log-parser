@@ -8,7 +8,7 @@ import unicodedata
 import urllib.request
 import webbrowser
 from functools import lru_cache
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlencode
 
 from applog import log
 from overlay import load_cfg
@@ -28,8 +28,8 @@ def plain(name):
 
 
 def pages(index):
-    """{(kind, plain name): [(address, zone)]} from the site's index.json."""
-    out = {}
+    """{(kind, plain name): [(address, zone)], 'zones': [(name, slug)]} from the site's index.json."""
+    out = {'zones': [(z[0], z[1]) for z in index['zones']]}
     for kind, (rows, at) in KINDS.items():
         for r in index[rows]:
             zone = index['zones'][r[1]][0] if kind == 'npc' and r[1] >= 0 else ''
@@ -62,7 +62,27 @@ def address(found, site, kind, name, zone='', plus=None):
     return site + hits[0][0] + (f'?plus={rank}{"&amp=0" if rank == 11 and not amp else ""}' if rank else '')
 
 
+def quests_address(found, site, zone='', classes=()):
+    """The site's list of quests that start in a zone or send you there, or that name one of these classes ('PAL')."""
+    from catalog import zone_keys
+    ask = {}
+    if zone:
+        here = zone_keys(zone)
+        ask = {'zone': at, 'there': 'any'} if (at := next((s for n, s in (found or {}).get('zones', ()) if zone_keys(n) & here), None)) else {'q': zone}
+    if classes:
+        ask['class'] = ','.join(classes)
+    return f'{site}/quests' + (f'?{urlencode(ask, safe=",")}' if ask else '')
+
+
 def open_page(kind, name, zone='', plus=None):
+    _open(address, kind, name, zone, plus)
+
+
+def open_quests(zone='', classes=()):
+    _open(quests_address, zone, classes)
+
+
+def _open(where, *what):
     """In the background, so a slow connection does not hold up the window."""
     def work():
         site = load_cfg().get('share', {}).get('site', SITE)
@@ -71,12 +91,12 @@ def open_page(kind, name, zone='', plus=None):
         except (OSError, ValueError, LookupError, TypeError) as e:
             log.warning('EQL Lookup did not send its list of pages: %s', e)
             found = None
-        webbrowser.open(address(found, site, kind, name, zone, plus))
+        webbrowser.open(where(found, site, *what))
     threading.Thread(target=work, daemon=True).start()
 
 
 if __name__ == '__main__':
-    found = pages({'zones': [['Upper Guk'], ['Halas']], 'items': [['Ghoulbane', *[0] * 9], ['Odd Thing', *[0] * 9, 'odd-thing-2']],
+    found = pages({'zones': [['Upper Guk', 'upper-guk'], ['Halas', 'halas']], 'items': [['Ghoulbane', *[0] * 9], ['Odd Thing', *[0] * 9, 'odd-thing-2']],
                    'mobs': [['a frog', 0, '', 0, 0, 0, 0, 'a-frog-upper-guk'], ['a frog', 1, '', 0, 0, 0, 0, 'a-frog-halas'], ['Innoruuk`s Chosen', -1, '', 0, 0, 0, 0]],
                    'quests': [["Crusader's Tests", 0, 1, '', []]], 'factions': [['Anti-Mage', 0, 0, 0, 0]]})
     at = lambda *a, **k: address(found, 'S', *a, **k)
@@ -87,4 +107,6 @@ if __name__ == '__main__':
     assert at('npc', "Innoruuk's Chosen", 'Halas') == 'S/npc/innoruuks-chosen' and at('quest', "Crusader's Tests") == 'S/quest/crusaders-tests'
     assert at('faction', 'Anti-Mage') == 'S/faction/anti-mage' and at('item', 'Spell: Gate') == 'https://eqlwiki.com/Gate'
     assert at('npc', 'a gnoll') == 'https://eqlwiki.com/A_gnoll' and address(None, 'S', 'quest', 'Slave Keys') == 'S/quests?q=Slave+Keys'
+    assert quests_address(found, 'S', 'Halas - Solo 2 (Adaptive)') == 'S/quests?zone=halas&there=any' and quests_address(None, 'S', 'Halas') == 'S/quests?q=Halas'
+    assert quests_address(found, 'S', classes=['PAL', 'MNK']) == 'S/quests?class=PAL,MNK' and quests_address(found, 'S') == 'S/quests'
     print('ok')

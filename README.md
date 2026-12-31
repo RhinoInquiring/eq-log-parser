@@ -174,15 +174,19 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   screen only while the frame is open, uses the text recognition built into Windows, and sends only the item's name, to get its
   page from EQL Lookup.
 - **Database > My items tab**: what you hold, looted, saved with `/say ground` or read with the item reader. Every other item, and
-  the stats, drops, vendors, recipes and + slider, are on [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev).
+  the drops, vendors, quests and recipes, are on [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev).
   - Search by name, effect, mob or zone; filter by slot, class, and what you hold, looted or read; click a column to sort (best first).
   - An item shows where yours is, what you looted it from, where you found it on the ground, and what its item window said.
-  - **Open on EQL Lookup** opens its page at the + of the one you hold.
+  - **Stats and + slider**: from the item's EQL Lookup page, starting at your own +. At a + you read with the item reader, it shows the
+    numbers of your item window instead. Picking an item sends its name to the site; without a connection you see the app's own numbers.
+  - **Open on EQL Lookup** opens its page at the + of the slider.
   - Double-click an item in the NPC or Quests tab to open it here; one that is not yours opens on EQL Lookup.
 - **Database > Quests tab + quest tracker**: the quests you track. Every quest is on [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev).
   - **My quests**: about 180 quests with a checklist, and the ones you completed. Progress is saved per character; click a step to
     check it off (every class's Epic 1.0, the Crusader's Tests and the Plane of Sky tests included; for tests you pick which one
     you're doing). The tracked quest is first, then those for your classes. Class epics have an **Epic items** page too.
+  - **Quests in my zone** and **Quests for my classes** open the site's quest list for where you are now (quests that start there or
+    send you there), or with the quests that name one of your classes.
   - Steps that tell you to say something have a button that copies the `/say ...`, to paste in the game's chat.
   - A quest without a checklist opens on EQL Lookup. Right-click one under **Items you hold** to mark it as completed.
   - **Track in overlay** puts a quest in the quest tracker overlay, which shows either the current and next step or the

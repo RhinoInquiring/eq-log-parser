@@ -8,8 +8,8 @@ from tkinter import ttk
 from urllib.parse import quote
 
 from dbtab import fill
-from epic import PLACES, item_key, where_text, zone_key
-from lookup import SITE, open_page
+from epic import CLASSES, PLACES, item_key, where_text, zone_key
+from lookup import SITE, open_page, open_quests
 from quest_catalog import CATALOG
 
 WIKI = 'https://eqlwiki.com/'
@@ -133,6 +133,7 @@ class CatalogPages:
         self.completed = lambda title: ''   # how we know a quest is finished, or ''; set by the Quests tab
         self.complete = lambda title: None   # marks it as completed, or takes the mark off; set by the Quests tab
         self.loot, self.item = [], None   # recent_loot(); key of the item whose quests are shown
+        self.here = None   # the zone you are in, as the log names it
         self.order, self.reverse, self._later = 'name', False, None
         self._mine(make_tree)
         self._held(make_tree)
@@ -146,6 +147,10 @@ class CatalogPages:
         self.text = tk.StringVar()
         ttk.Entry(bar, textvariable=self.text, width=26).pack(side='left')
         ttk.Button(bar, text='All quests on EQL Lookup', command=lambda: open_list('quests')).pack(side='left', padx=(10, 0))
+        self.in_zone = ttk.Button(bar, text='Quests in my zone', state='disabled', command=lambda: open_quests(zone=self.here))
+        self.in_zone.pack(side='left', padx=(6, 0))
+        self.for_me = ttk.Button(bar, text='Quests for my classes', state='disabled', command=lambda: open_quests(classes=[a for a, c in CLASSES.items() if c in self.classes]))
+        self.for_me.pack(side='left', padx=(6, 0))
         self.count = ttk.Label(bar, style='Status.TLabel')
         self.count.pack(side='right')
         self.text.trace_add('write', lambda *a: self._typed())
@@ -220,7 +225,14 @@ class CatalogPages:
     # ---- data in ----
     def update(self, classes, counts, where=None):
         self.classes, self.counts, self.where = list(classes), counts, where or {}
+        self.for_me.config(state='normal' if self.classes else 'disabled')
         self.refresh()
+
+    def set_zone(self, zone):
+        """Called every tick with the zone you are in."""
+        if zone != self.here:
+            self.here = zone
+            self.in_zone.config(state='normal' if zone else 'disabled')
 
     def set_loot(self, loot):
         """Called every tick with recent_loot()."""
