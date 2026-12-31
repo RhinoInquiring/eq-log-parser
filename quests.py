@@ -589,7 +589,7 @@ class StepList:
 
 
 class QuestTab:
-    """Quests tab. catalog.py lists the quests and shows their details; this adds the pages for quests with steps:
+    """Quests tab. catalog.py lists the quests; this adds the pages for quests with steps:
     the walkthrough as a checklist and, for class epics, the items it needs."""
 
     def __init__(self, parent_nb, progress, on_change, make_tree):
@@ -600,10 +600,10 @@ class QuestTab:
         self.bag, self.counts = {}, {}   # bags() output and item key -> how many held, from the inventory export
         self.want = 0         # page of the right side last clicked: kept from quest to quest where there is one
         self.frame = f = ttk.Frame(parent_nb)
-        self.nb = ttk.Notebook(f)   # All quests | Items you hold
+        self.nb = ttk.Notebook(f)   # My quests | Items you hold
         self.nb.pack(fill='both', expand=True)
         self.catalog = c = catalog.CatalogPages(self.nb, make_tree, self.status, self.show)
-        c.copy, c.completed = self.copy_way, self.completed
+        c.complete, c.completed = self.mark_complete, self.completed
         self.reqs, self.pages = c.reqs, c.pages
         self.track_btn = ttk.Button(c.btns, text='Track in overlay', command=self.track)
         self.reset_btn = ttk.Button(c.btns, text='Reset progress', command=self.reset)
@@ -699,9 +699,10 @@ class QuestTab:
         for w in self.reqs.winfo_children():
             w.destroy()
         self.reqs.config(height=1)   # an emptied frame keeps its old height otherwise
-        for i, there in ((1, bool(q)), (2, bool(q and q['epic']))):
+        for i, there in ((0, bool(q)), (1, bool(q and q['epic']))):
             self.pages.tab(i, state='normal' if there else 'hidden')
-        self.pages.select(self.want if self.pages.tab(self.want, 'state') == 'normal' else 1 if q and self.want else 0)
+        if q:
+            self.pages.select(self.want if self.pages.tab(self.want, 'state') == 'normal' else 0)
         self.track_btn.pack_forget()
         self.reset_btn.pack_forget()
         title = self.catalog.picked()
@@ -710,7 +711,7 @@ class QuestTab:
             '': 'Mark as completed', 'you': '✓ Completed  ·  undo', 'steps': '✓ Every step done', 'achievement': '✓ Completed (achievement)'}[how])
         if not q:
             return
-        self.track_btn.pack(side='left', padx=(0, 6), before=self.catalog.wiki)
+        self.track_btn.pack(side='left', padx=(0, 6), before=self.catalog.site)
         self.reset_btn.pack(side='left', padx=(6, 0))
         done = self.progress.done(self.char, q['name'])
         part, now, nxt = self.progress.now_next(self.char, q['name'])
@@ -768,7 +769,7 @@ class QuestTab:
                               image=self.icon(r['item']),
                               values=(f'{held}/{total if others else need}', where_text(self.where.get(r['key'])), item_zone(r), r['how'],
                                       ways[0] + (f'  (+{len(ways) - 1} more)' if len(ways) > 1 else '') if ways else '', also))
-        self.pages.tab(2, text=f'Epic items  {have}/{len(rows)}')
+        self.pages.tab(1, text=f'Epic items  {have}/{len(rows)}')
         self.item_btns.later()
 
     def icon(self, item):
@@ -899,7 +900,7 @@ if __name__ == '__main__':   # self-test on a throwaway character
     assert pr.complete('x') == []
     m = {r[0]['item']: item_zone(r[0]) for r in item_rows(BY_NAME['Monk Epic'], {})}
     assert m['Silk Swatch'] == m['Spell: Gather Shadows'] == 'N/A'
-    # quests added from 'All quests'
+    # quests you track
     assert 'Bard Epic Quest' in TITLES and 'Bard Epic Quest' not in BY_NAME and not pr.added('y')
     sky = 'Monk Plane of Sky Tests'
     pr.add('y', sky)

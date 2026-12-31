@@ -13,6 +13,7 @@ from dbtab import lookup_url
 from eqlog import RE_LOOT
 from epic import item_key, plain_name
 from itemtab import linked
+from lookup import open_page
 from mobdb import RE_CON, RE_GROUND, RE_LOOKUP, clean
 from overlay import (ACCENT, BG, BOLD, CARD, DIM, FG, FONT, HEAD, HEAD_BG, HEAL, LINE_DIM, PAD, SMALL, Overlay, clip)
 
@@ -212,15 +213,14 @@ def text(r):
 
 
 def pages(quest):
-    """[(button, address)]: the quest's wiki page, and a search because Allakhazam has its own names for some."""
-    return [('Wiki', catalog.url(quest)), ('Alla', lookup_url('Allakhazam', re.sub(r'\s*\([^)]*\)$', '', quest)))]
+    """[(button, what to call or address)]: the quest's page on EQL Lookup, and a search because Allakhazam has its own names for some."""
+    return [('EQL', lambda: open_page('quest', quest)), ('Alla', lookup_url('Allakhazam', re.sub(r'\s*\([^)]*\)$', '', quest)))]
 
 
-def name_pages(name):
-    """The same for an item or mob: without its '+5', and a spell scroll's wiki page is the spell's."""
+def name_pages(kind, name, zone=''):
+    """The same for an item or mob: without its '+5'."""
     name = plain_name(name)
-    page = re.sub(r'^(Spell|Song): ', '', name)
-    return [('Wiki', catalog.url(page[0].upper() + page[1:])), ('Alla', lookup_url('Allakhazam', name))]
+    return [('EQL', lambda: open_page(kind, name, zone)), ('Alla', lookup_url('Allakhazam', name))]
 
 
 class QuestAlert(Overlay):
@@ -234,6 +234,7 @@ class QuestAlert(Overlay):
         super().__init__(root, '', on_close)
         self.on_open = on_open
         self.completed = lambda quest: ''      # set by the app: how we know a quest is finished ('you' = marked), or ''
+        self.zone = lambda: ''                 # set by the app: where you are
         self.on_spawn = lambda spot: None       # set by the app: saves (zone, mob, a, b, z) as a spawn point
         self.on_complete = lambda quest: None   # set by the app: marks a quest as completed, or takes the mark off
         if 'geometry' not in self.cfg:
@@ -279,18 +280,18 @@ class QuestAlert(Overlay):
         now = now or time.time()
         if kind == 'mob':
             self._last[name.lower()] = now
-        links = name_pages(name)
+        links = name_pages('npc' if kind == 'mob' else 'item', name, self.zone() or '')
         name = name[0].upper() + name[1:]
         self._put({'key': (kind, name), 'title': {'mob': name, 'item': f'Looted: {name}', 'lookup': f'Lookup: {name}',
                                                              'ground': f'Ground: {name}'}[kind],
                        'links': links, 'source': source, 'note': note or f'No quest on the wiki names {name}.', 'max': self.MAX_LOOKUP if asked else self.MAX_ROWS, 'rows': rows, 'until': now + self.seconds})
         play(self.sound)
 
-    def answer(self, name, source, stats, links):
+    def answer(self, name, source, stats):
         """What EQL Lookup said about an item you looked up, if its alert is still there."""
         for a in self.shown:
             if a['key'] == ('lookup', name[0].upper() + name[1:]):
-                a.update(source=source, stats=stats, links=a['links'] + links)
+                a.update(source=source, stats=stats)
                 a['until'] = max(a['until'], time.time() + self.seconds)
                 self._visible(True)
 
@@ -539,10 +540,8 @@ if __name__ == '__main__':
     got = lookup_rows('Bone Chips', {}, ['Monk'])
     assert len(got) >= 9 and got[0]['kind'] == LOOT and got[-1]['kind'] == NAMED and len({r['quest'] for r in got}) == len(got)
     assert ('A Job for Nanrum', GIVES) in [(r['quest'], r['kind']) for r in lookup_rows('Hematite', {})]
-    assert [p for _, p in name_pages('Helm of Rile +5')] == ['https://eqlwiki.com/Helm_of_Rile', lookup_url('Allakhazam', 'Helm of Rile')]
-    assert [p for _, p in name_pages('a gnoll')] == ['https://eqlwiki.com/A_gnoll', lookup_url('Allakhazam', 'gnoll')]
-    assert name_pages('Spell: Gate')[0][1] == 'https://eqlwiki.com/Gate'
-    assert [p for _, p in pages('Bone Chips (Kaladim)')] == ['https://eqlwiki.com/Bone_Chips_%28Kaladim%29', lookup_url('Allakhazam', 'Bone Chips')]
+    assert name_pages('item', 'Helm of Rile +5')[1][1] == lookup_url('Allakhazam', 'Helm of Rile') and name_pages('npc', 'a gnoll')[1][1] == lookup_url('Allakhazam', 'gnoll')
+    assert pages('Bone Chips (Kaladim)')[1][1] == lookup_url('Allakhazam', 'Bone Chips')
 
     # the question about a spawn point, in a window nobody sees
     import overlay
@@ -563,9 +562,9 @@ if __name__ == '__main__':
     for i in range(5):   # newer alerts do not push it out
         al.alert('lookup', f'Thing {i}', [])
     assert [a['key'][1] for a in al.shown] == ['Thing 4', 'Thing 3', 'Thing 2', 'a fen rat'], al.shown
-    al.answer('thing 4', ('Dropped by', []), 'Stats on EQL Lookup: same as the wiki', [('EQL', 'x')])
+    al.answer('thing 4', ('Dropped by', []), 'Stats on EQL Lookup: same as the wiki')
     assert any('same as the wiki' in al.c.itemcget(i, 'text') for i in al.c.find_all() if al.c.type(i) == 'text')
-    al.answer('Gone', None, 'x', [])   # its alert went away: nothing happens
+    al.answer('Gone', None, 'x')   # its alert went away: nothing happens
     al.shown = al.shown[-1:]
     al.redraw()
     press('Yes')

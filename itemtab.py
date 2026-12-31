@@ -1,21 +1,21 @@
-"""Items tab: every item on the wiki and every item in your log: stats, who drops and sells it, its quests, how it is made
-and what it is used for. Facts come from item_data.py and quest_catalog.py; what you hold and looted from your own game."""
+"""My items tab: what you hold, looted, saved from the ground or read with the item reader. Every item is on EQL Lookup.
+Facts come from item_data.py and quest_catalog.py, which quest alerts, the item reader and sharing use too, and the site is built from."""
 import difflib
 import json
 import re
 import tkinter as tk
-import webbrowser
 from datetime import datetime
 from functools import cache
 from tkinter import ttk
 
 import catalog
 from epic import CLASSES, item_key, where_text
+from lookup import open_page
 from mobdb import SPOT, split_plus
 
-LIMIT = 500   # ponytail: rows shown at once, a Tk tree is slow to fill with 12,000; page it if narrowing is not enough
+LIMIT = 500   # ponytail: rows shown at once, a Tk tree is slow to fill with thousands; page it if narrowing is not enough
 ANY_SLOT, ANY_CLASS, MY_CLASSES = 'Any slot', 'Any class', 'My classes'
-ALL, HELD, LOOTED, GROUND, READ, NEW = 'All items', 'Items I hold', 'Items I looted', 'Ground items', 'Items I read', 'New data'
+ALL, HELD, LOOTED, GROUND, READ, NEW = 'All my items', 'Items I hold', 'Items I looted', 'Ground items', 'Items I read', 'New data'
 SLOTS = ('AMMO', 'ARMS', 'BACK', 'CHEST', 'EAR', 'FACE', 'FEET', 'FINGER', 'HANDS', 'HEAD', 'LEGS', 'NECK', 'PRIMARY', 'RANGE',
          'SECONDARY', 'SHOULDERS', 'WAIST', 'WRIST')
 ATTRIBUTES = ('STR', 'STA', 'AGI', 'DEX', 'WIS', 'INT', 'CHA')   # the game shows their Amplification apart, as heroic
@@ -414,8 +414,8 @@ def fold(rows, n):
     return rows if len(rows) <= n + 1 else rows[:n] + [(f'{len(rows) - n} more', '', '', '', None, rows[n:])]
 
 
-def sections(item, own, ground=None, reads=(), lore=None):
-    """[(heading, [(text, detail, level, chance, action, [child rows])])]; action = ('way'|'quest'|'item', what) or None."""
+def sections(own, ground=None, reads=(), lore=None):
+    """[(heading, [(text, detail, level, chance, action, [child rows])])]; action = ('way', command) or None: what your own game knows of an item."""
     way = lambda at: at and ('way', f'/way {at[0]}, {at[1]}')
     out = []
     if ground:
@@ -438,72 +438,13 @@ def sections(item, own, ground=None, reads=(), lore=None):
         when = datetime.fromtimestamp(own['last']).strftime('%b %d')
         out.append((f'Looted by you  ·  {own["times"]}×, last {when}', fold([
             (src or 'Unknown', f'{zone}  ·  {n}×', '', '', None, []) for (src, zone), n in rows], 6)))
-    if qs := quests_of(item):
-        out.append(('Quests', [(t, ' · '.join(x for x in (text, zone) if x), lvl, '', ('quest', t), []) for t, text, zone, lvl in qs]))
-    zones = {}
-    for zone, mob, lvl, rare, at in item['drops']:
-        zones.setdefault(zone or 'Zone not stated', []).append((mob, '', lvl, rare, way(at), []))
-    if zones:
-        n = len(item['drops'])
-        out.append((f'Dropped by  ·  {n} mob{"s" * (n != 1)}', [(z, f'{len(m)} mob{"s" * (len(m) != 1)}', '', '', None, m) for z, m in
-                                                                  sorted(zones.items(), key=lambda z: z[0].removeprefix('The ').lower())]))
-    if item['forage']:
-        out.append(('Foraged in', [(z, '', '', '', None, []) for z in item['forage']]))
-    if item['sold']:
-        out.append(('Sold by', [(who, zone, '', '', way(at), []) for zone, who, at in item['sold']]))
-    if item['made']:
-        out.append(('Made with', [(skill, ' · '.join(x for x in (f'in {at}' if at else '', f'trivial {triv}' if triv else '') if x), '', '', None, [
-            (p, '', '', '', ('item', re.sub(r'^\d+ x ', '', p)), []) for p in parts]) for skill, triv, at, parts in item['made']]))
-    if item['used']:
-        out.append(('Used to make', [(what, ' · '.join(x for x in (skill, f'trivial {triv}' if triv else '') if x), '', '', ('item', what), [])
-                                     for skill, what, triv in sorted(item['used'], key=lambda u: (u[0], u[1]))]))
     return out
 
 
-def put(w, **options):
-    """Configure only what differs: an unchanged label is not drawn again."""
-    if new := {k: v for k, v in options.items() if str(w.cget(k)) != str(v)}:
-        w.config(**new)
-
-
-class PlusSlider:
-    """0 to TOP: a round handle on a line with numbered stops. Drag it, click a number or use the mouse wheel."""
-    PAD, STEP = 14, 27
-
-    def __init__(self, parent, var, on_change):
-        self.var, self.on_change = var, on_change
-        self.c = c = tk.Canvas(parent, width=2 * self.PAD + TOP * self.STEP, height=40, bg=ttk.Style().lookup('.', 'background') or '#1b1d23',
-                               highlightthickness=0, cursor='hand2')
-        c.create_line(self.PAD, 13, self.PAD + TOP * self.STEP, 13, fill='#3a4152', width=6, capstyle='round')
-        self.done = c.create_line(self.PAD, 13, self.PAD, 13, fill=catalog.ACCENT, width=6, capstyle='round')
-        self.marks = []
-        for n in range(TOP + 1):
-            x = self.PAD + n * self.STEP
-            c.create_oval(x - 2, 11, x + 2, 15, fill='#8a909c', outline='')
-            self.marks.append(c.create_text(x, 32, text=str(n), fill='#8a909c', font=('Segoe UI', 9)))
-        self.knob = c.create_oval(0, 0, 0, 0, fill='#ffffff', outline=catalog.ACCENT, width=3)
-        for event in ('<Button-1>', '<B1-Motion>'):
-            c.bind(event, lambda e: self.set(round((e.x - self.PAD) / self.STEP)))
-        c.bind('<MouseWheel>', lambda e: self.set(self.var.get() + (1 if e.delta > 0 else -1)))
-        self.set(0, tell=False)
-
-    def set(self, n, tell=True):
-        n = min(TOP, max(0, n))
-        changed = n != self.var.get()
-        self.var.set(n)
-        x = self.PAD + n * self.STEP
-        self.c.coords(self.done, self.PAD, 13, x, 13)
-        self.c.coords(self.knob, x - 9, 4, x + 9, 22)
-        for i, mark in enumerate(self.marks):
-            self.c.itemconfig(mark, fill=catalog.ACCENT if i == n else '#8a909c')
-        if tell and changed:
-            self.on_change()
-
-
 class ItemTab:
-    def __init__(self, parent, make_tree, lock, open_quest, copy):
-        """open_quest(title) shows a quest of the catalog; copy(command, button) puts it on the clipboard."""
-        self.lock, self.open_quest, self.copy = lock, open_quest, copy
+    def __init__(self, parent, make_tree, lock, copy):
+        """copy(command, button) puts it on the clipboard."""
+        self.lock, self.copy = lock, copy
         self.icon = lambda name, size=18: ''   # set by the app once the game's folder is known
         self.classes, self.counts, self.where, self.names, self.own, self.ground, self.reads, self.lore = [], {}, {}, {}, {}, {}, {}, {}
         self.best, self.mine = {}, {}   # item key -> (your +, amplified?); item name -> its numbers at that +
@@ -522,6 +463,7 @@ class ItemTab:
             box = ttk.Combobox(bar, textvariable=var, values=values, width=w, state='readonly')
             box.pack(side='left', padx=(8, 0))
             box.bind('<<ComboboxSelected>>', lambda e: (e.widget.selection_clear(), self.fill()))
+        ttk.Button(bar, text='All items on EQL Lookup', command=lambda: catalog.open_list('items')).pack(side='left', padx=(10, 0))
         self.count = ttk.Label(bar, style='Status.TLabel')
         self.count.pack(side='right')
         self.text.trace_add('write', lambda *_: self._typed())
@@ -546,46 +488,18 @@ class ItemTab:
         self.title.pack(anchor='w')
         self.sub = ttk.Label(names, style='Status.TLabel')
         self.sub.pack(anchor='w')
-        self.wiki = ttk.Button(head, text='Open wiki page', command=self.open_wiki)
-        self.wiki.pack(side='right', anchor='n')
-        self.up = ttk.Frame(right)   # the + to show the stats at
-        self.rank, self.amp = tk.IntVar(), tk.BooleanVar()
-        row = ttk.Frame(self.up)
-        row.pack(fill='x', pady=(0, 4))
-        ttk.Label(row, style='Section.TLabel', text='UPGRADE LEVEL  ·  drag the slider to see the stats at another +').pack(side='left')
-        self.up_note = ttk.Label(row, foreground=catalog.GOOD)
-        self.up_note.pack(side='left', padx=(16, 0))
-        row = ttk.Frame(self.up)
-        row.pack(fill='x')
-        self.up_text = ttk.Label(row, width=4, style='Title.TLabel')
-        self.up_text.pack(side='left')
-        self.slider = PlusSlider(row, self.rank, self.draw_stats)
-        for text, step in (('\u2212', -1), ('+', 1)):
-            b = ttk.Button(row, text=text, width=2, takefocus=False, command=lambda step=step: self.slider.set(self.rank.get() + step))
-            b.pack(side='left', padx=(0, 6) if step < 0 else (6, 0))
-            if step < 0:
-                self.slider.c.pack(side='left')
-        self.amp_box = ttk.Checkbutton(row, text='Amplified (+11 only)', variable=self.amp, command=self.draw_stats)
-        self.amp_box.pack(side='left', padx=(16, 0))
-        self.tile_pool, self.fact_pool = [], []   # widgets kept and reused, so the numbers change without flashing
-        self.tiles = ttk.Frame(right)
-        self.tiles.pack(fill='x', pady=(10, 0))
-        self.tiles.columnconfigure(tuple(range(7)), minsize=104)   # so boxes stay put when a number gets longer
-        self.facts = ttk.Frame(right)
-        self.facts.pack(fill='x', pady=(8, 10))
-        self.facts.columnconfigure(1, weight=1)
+        self.site = ttk.Button(head, text='Open on EQL Lookup', command=self.open_site, state='disabled')
+        self.site.pack(side='right', anchor='n')
         act = ttk.Frame(right)
-        act.pack(fill='x', pady=(0, 6))
+        act.pack(fill='x', pady=(10, 6))
         self.act = ttk.Button(act, style='Cell.TButton', takefocus=False, command=self.do)
         self.hint = ttk.Label(act, style='Status.TLabel')
         self.hint.pack(side='left')
-        fr, self.src = make_tree(right, ('Level', 'Chance', 'Details'), (60, 80, 230), ('Where it comes from and what it is for', 300))
+        fr, self.src = make_tree(right, ('Details',), (370,), ('What your own game says', 300))
         self.src.configure(style='Roomy.Treeview')
-        self.src.tag_configure('go', foreground='#7fb2ff')
         fr.pack(fill='both', expand=True)
         self.src.bind('<<TreeviewSelect>>', lambda e: self.picked())
         self.src.bind('<Double-1>', lambda e: self.src.identify_row(e.y) and self.do())
-        self.frame.bind('<Configure>', lambda e: self._wrap())
 
     # ---- data in ----
     def update(self, db, stamp, bag_stamp, counts, names, where, best, classes):
@@ -598,8 +512,8 @@ class ItemTab:
             with self.lock:
                 self.own, self.ground, self.reads, self.lore = looted(db), grounds(db), read_items(db), read_lore(db)
         known = by_key()
-        extra = {k: r[0] for k, r in self.lore.items()} | {k: r[0][3]['name'] for k, r in self.reads.items()} | {k: o['name'] for k, o in (self.ground | self.own).items()} | names   # yours, but not on the wiki
-        self.pool = sorted(items() + [parse(blank(n)) for k, n in extra.items() if k not in known], key=lambda i: i['name'].lower())
+        mine = {k: r[0] for k, r in self.lore.items()} | {k: r[0][3]['name'] for k, r in self.reads.items()} | {k: o['name'] for k, o in (self.ground | self.own).items()} | names
+        self.pool = sorted((i for k, n in mine.items() for i in known.get(k) or [parse(blank(n))]), key=lambda i: i['name'].lower())
         self.by_name = {i['name']: i for i in self.pool}
         self.mine = {i['name']: numbers(i, *best[i['key']], self.reads.get(i['key'], ())) for i in self.pool if i['key'] in best and i['slots']}
         self.fill()
@@ -641,29 +555,24 @@ class ItemTab:
             self.list.selection_set(found[0]['name'])
 
     def open(self, name):
-        """Show one item, whatever the filters were. An unknown name is searched for."""
+        """Show one of your items, whatever the filters were. False if it is not one of them."""
         self.frame.update_idletasks()
-        if not self.pool:   # first look at this tab: the next tick would fill it
-            self.pool = items()
-            self.by_name = {i['name']: i for i in self.pool}
         find = lambda test: next((i for i in self.pool if test(i)), None)
         item = find(lambda i: i['name'].lower() == name.lower()) or find(lambda i: i['key'] == item_key(name))
-        for var, v in ((self.show_var, ALL), (self.slot, ANY_SLOT), (self.cls, ANY_CLASS), (self.text, item['name'] if item else name)):
+        if not item:
+            return False
+        for var, v in ((self.show_var, ALL), (self.slot, ANY_SLOT), (self.cls, ANY_CLASS), (self.text, item['name'])):
             var.set(v)
         if self._later:
             self.frame.after_cancel(self._later)
         self.list.selection_set(())
         self.fill()
-        if item and self.list.exists(item['name']):
+        if self.list.exists(item['name']):
             self.list.selection_set(item['name'])
             self.list.see(item['name'])
+        return True
 
     # ---- one item ----
-    def _wrap(self):
-        w = max(200, self.facts.winfo_width() - 110)
-        for _, x in self.fact_pool:
-            put(x, wraplength=w)
-
     def show(self, again=False):
         """The item picked in the list; again = its own data may have changed."""
         name = next(iter(self.list.selection()), None)
@@ -671,75 +580,13 @@ class ItemTab:
             return
         fresh, self.shown = name != self.shown, name
         item = self.by_name[name]
-        rank, amp = self.best.get(item['key'], (0, False))
-        if fresh:
-            self.slider.set(rank, tell=False)
-            self.amp.set(amp)
-        self.up.pack_forget()
-        cannot = fixed(self.reads.get(item['key'], ()))
-        if item['slots'] and not cannot:
-            self.up.pack(fill='x', pady=(10, 0), before=self.tiles)
-        flags = panel(item['stats'])[0]
+        held, best = self.counts.get(item['key']), self.best.get(item['key'])
         self.pic.config(image=self.icon(name, 40))
-        self.title.config(text=name)
-        self.sub.config(text='  ·  '.join(x for x in (item['era'], flags, 'Cannot be upgraded' if cannot else '') if x) or ('' if item['stats'] else 'No item page on the wiki: this is only what your log and bags say'))
-        self.draw_stats()
+        self.title.config(text=name + (f' +{best[0]}' if best and best[0] else ''))
+        self.sub.config(text='  ·  '.join(filter(None, (f'You hold {held}: {where_text(self.where.get(item["key"]))}' if held else '', 'Amplified' if best and best[1] else '',
+                                                        'Cannot be upgraded' if fixed(self.reads.get(item['key'], ())) else ''))))
+        self.site.config(state='normal')
         self.draw_sources(item, fresh)
-
-    def draw_stats(self):
-        """The numbers of the item shown, at the + of the slider."""
-        item = self.by_name.get(self.shown)
-        if not item:
-            return
-        reads = self.reads.get(item['key'], ())
-        rank, amp = self.rank.get() if item['slots'] and not fixed(reads) else None, self.amp.get()
-        yours = self.best.get(item['key'])
-        read, (tiles, rows) = read_at(item, reads, rank, amp), best_panel(item, reads, rank, amp)
-        self.up_text.config(text=f'+{rank or 0}')
-        self.amp_box.state(['!disabled' if rank == TOP else 'disabled'])
-        guess = rank == TOP and amp and not item['num'].get('DMG') and not read
-        put(self.up_note, foreground='#8a909c' if guess else catalog.GOOD, text='Amplified armor is not checked in game yet' if guess else
-            '  ·  '.join(filter(None, (f'Yours is +{yours[0]}' + (', amplified' if yours[1] else '') if yours else '',
-                                      f'read in the game {datetime.fromtimestamp(read[0]):%b %d}' if read else 'worked out by a formula' if rank else ''))))
-        for n, (label, value, heroic) in enumerate(tiles):
-            if n == len(self.tile_pool):
-                box = ttk.Frame(self.tiles, style='Tile.TFrame', padding=(10, 5))
-                box.grid(row=n // 7, column=n % 7, sticky='nsew', padx=(0, 6), pady=(0, 6))
-                name, number, gold = (ttk.Label(box, style=f'Tile{x}.TLabel') for x in ('Label', 'Value', 'Value'))
-                name.pack(anchor='w')
-                number.pack(side='left')
-                gold.config(foreground=catalog.ACCENT)
-                gold.pack(side='left')
-                self.tile_pool.append((box, name, number, gold))
-            box, name, number, gold = self.tile_pool[n]
-            for w, text in ((name, label), (number, value), (gold, f' +{heroic}' if heroic else '')):
-                put(w, text=text)
-            box.grid()
-        held = self.counts.get(item['key'])
-        if held:
-            rows.insert(0, ('You hold', f'{held}  ·  {where_text(self.where.get(item["key"]))}'))
-        if item['value']:
-            rows.append(('Sells for', item['value']))
-        for n, (label, value) in enumerate(rows):
-            color = catalog.GOOD if label == 'You hold' else catalog.ACCENT if label in ('Effect', 'Focus Effect', 'Click Effect') or (
-                label == 'Class' and self.classes and usable(item, self.classes)) else '#d7dae0'
-            if n == len(self.fact_pool):
-                name, text = ttk.Label(self.facts, style='Status.TLabel'), ttk.Label(self.facts, justify='left')
-                name.grid(row=n, column=0, sticky='nw', padx=(0, 18), pady=2)
-                text.grid(row=n, column=1, sticky='w', pady=2)
-                self.fact_pool.append((name, text))
-            name, text = self.fact_pool[n]
-            put(name, text=label)
-            put(text, text=value, foreground=color)
-            name.grid()
-            text.grid()
-        for used, pool, frame in ((tiles, self.tile_pool, self.tiles), (rows, self.fact_pool, self.facts)):
-            for x in pool[len(used):]:
-                for w in x[:1] if pool is self.tile_pool else x:
-                    w.grid_remove()
-            if not used:   # a frame keeps its height when its last child goes
-                frame.config(height=1)
-        self._wrap()
 
     def draw_sources(self, item, fresh):
         top = 0 if fresh else self.src.yview()[0]
@@ -747,47 +594,39 @@ class ItemTab:
         self.actions = {}
 
         def add(parent, row, opened):
-            text, detail, lvl, rare, action, kids = row
-            iid = self.src.insert(parent, 'end', text=text, values=(lvl, rare, action[1] if action and action[0] == 'way' and not detail else
-                                  f'{detail}   {action[1]}' if action and action[0] == 'way' else detail), open=opened,
-                                  tags=('go',) if action and action[0] != 'way' else ('visit',) if kids else ())
+            text, detail, _, _, action, kids = row
+            iid = self.src.insert(parent, 'end', text=text, values=(action[1] if action and action[0] == 'way' and not detail else
+                                  f'{detail}   {action[1]}' if action and action[0] == 'way' else detail,), open=opened,
+                                  tags=('visit',) if kids else ())
             if action:
                 self.actions[iid] = action
             for k in kids:
                 add(iid, k, False)
-        found = sections(item, self.own.get(item['key']), self.ground.get(item['key']), self.reads.get(item['key'], ()), self.lore.get(item['key']))
+        found = sections(self.own.get(item['key']), self.ground.get(item['key']), self.reads.get(item['key'], ()), self.lore.get(item['key']))
         for head, rows in found:
             top_row = self.src.insert('', 'end', text=head, open=True, tags=('session',))
             for r in rows:
-                add(top_row, r, bool(r[5]) and not r[0].endswith(' more') and (len(item['drops']) <= 30 or not head.startswith('Dropped')))
+                add(top_row, r, bool(r[5]) and not r[0].endswith(' more'))
         if not found:
-            self.src.insert('', 'end', text='Nothing known: neither the wiki nor your log says where it comes from', tags=('target',))
+            self.src.insert('', 'end', text='You hold it, but your log does not say where it came from', tags=('target',))
         self.src.yview_moveto(top)
         self.picked()
 
     def picked(self):
-        kind, what = self.actions.get(next(iter(self.src.selection()), None), (None, None))
+        way = self.actions.get(next(iter(self.src.selection()), None))
         self.act.pack_forget()
-        if kind:
-            self.act.config(text={'way': f'Copy {what}', 'quest': 'Open this quest', 'item': f'Show {what}'}[kind])
+        if way:
+            self.act.config(text=f'Copy {way[1]}')
             self.act.pack(side='left', padx=(0, 10), before=self.hint)
-        self.hint.config(text='or double-click the row' if kind else 'Pick a row to copy its /way, open its quest or show its item.')
+        self.hint.config(text='or double-click the row' if way else 'Stats, drops, quests and recipes are on its EQL Lookup page.')
 
     def do(self):
-        kind, what = self.actions.get(next(iter(self.src.selection()), None), (None, None))
-        if kind == 'way':
-            self.copy(what, self.act)
-        elif kind == 'item':
-            self.open(what)
-        elif kind == 'quest':
-            if what in catalog.BY_TITLE:
-                self.open_quest(what)
-            else:
-                webbrowser.open(catalog.url(what))
+        if way := self.actions.get(next(iter(self.src.selection()), None)):
+            self.copy(way[1], self.act)
 
-    def open_wiki(self):
-        if self.shown:   # a spell scroll's page is the spell's
-            webbrowser.open(catalog.url(re.sub(r'^(Spell|Song): ', '', self.shown)))
+    def open_site(self):
+        if self.shown:   # at the + of the one you hold
+            open_page('item', self.shown, plus=self.best.get(self.by_name[self.shown]['key']))
 
 
 if __name__ == '__main__':
@@ -839,11 +678,10 @@ if __name__ == '__main__':
     lie = grounds(db)
     assert known('Left Goblin Ear +1') and known('ghoulbane') and not known('zqx')
     assert set(lie) == {'ghoulbane', 'left goblin ear', 'zqx'} and lie['ghoulbane']['spots'] == [('Guk', 143.9, -513.7, 2), ('Guk', 140, -510, 1)], lie
-    assert sections(g, None, lie['ghoulbane'])[0][1][0] == ('Guk', '2×', '', '', ('way', '/way 144, -514'), [])
-    s = {h.split('  ')[0]: r for h, r in sections(g, own['ghoulbane'])}
-    assert list(s) == ['Looted by you', 'Quests', 'Dropped by'] and s['Looted by you'][0][1] == 'Guk  ·  2×', s
-    assert ('way', '/way -5, 288') in [m[4] for z in s['Dropped by'] for m in z[5]], s['Dropped by']
-    assert sections(parse(blank('Odd Thing')), None) == [] and len(fold([0] * 7, 6)) == 7 == len(fold([0] * 90, 6)) and fold([0] * 9, 6)[6][0] == '3 more'
+    assert sections(None, lie['ghoulbane'])[0][1][0] == ('Guk', '2×', '', '', ('way', '/way 144, -514'), [])
+    s = {h.split('  ')[0]: r for h, r in sections(own['ghoulbane'])}
+    assert list(s) == ['Looted by you'] and s['Looted by you'][0][1] == 'Guk  ·  2×', s
+    assert sections(None) == [] and len(fold([0] * 7, 6)) == 7 == len(fold([0] * 90, 6)) and fold([0] * 9, 6)[6][0] == '3 more'
     assert by_key()['bone chips'][0]['name'] == 'Bone Chips' and [i['name'] for i in by_key()["bone chips (golin's)"]] == ["Bone Chips (Golin's)"]
     assert search(pool, 'ghoulbane')[0] is g and len(by_key()['words of collection']) == 3
     print('ok')

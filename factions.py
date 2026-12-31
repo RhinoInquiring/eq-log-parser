@@ -8,11 +8,10 @@ import json
 import re
 import time
 import tkinter as tk
-import webbrowser
 from tkinter import ttk
 
-import catalog
 import mobdb
+from lookup import open_page
 from quests import CONS, MAX, con
 
 ENDS = {'better': MAX, 'worse': -MAX}
@@ -135,7 +134,7 @@ class FactionTab:
     COLORS = {'good': '#7fc98f', 'bad': '#e07a6a', 'dim': '#8a909c'}
 
     def __init__(self, parent, make_tree, lock, open_quest, copy):
-        """open_quest(title) shows a quest of the catalog; copy(command, button) puts it on the clipboard."""
+        """open_quest(title) shows its checklist or its page on EQL Lookup; copy(command, button) puts it on the clipboard."""
         self.lock, self.open_quest, self.copy = lock, open_quest, copy
         self.stamp = self.data = self.shown = self.db_stamp = None
         self.src, self.actions, self.rows = [], {}, {}   # faction_sources(); row -> what it does; faction -> its table() row
@@ -173,7 +172,7 @@ class FactionTab:
         self.title.pack(anchor='w')
         self.info = ttk.Label(names, style='Status.TLabel')
         self.info.pack(anchor='w')
-        self.wiki = ttk.Button(head, text='Open wiki page', command=lambda: webbrowser.open(catalog.url(wiki()[key(self.shown)]['page'])))
+        self.wiki = ttk.Button(head, text='Open on EQL Lookup', command=lambda: open_page('faction', wiki()[key(self.shown)]['name']))
         act = ttk.Frame(right)
         act.pack(fill='x', pady=(10, 6))
         self.act = ttk.Button(act, style='Cell.TButton', takefocus=False, command=self.do)
@@ -301,10 +300,8 @@ class FactionTab:
         kind, what = self.actions.get(next(iter(self.what.selection()), None), (None, None))
         if kind == 'way':
             self.copy(what, self.act)
-        elif kind and what in catalog.BY_TITLE:
-            self.open_quest(what)
         elif kind:
-            webbrowser.open(catalog.url(what))
+            self.open_quest(what)
 
 
 if __name__ == '__main__':

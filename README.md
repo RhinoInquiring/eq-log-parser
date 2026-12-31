@@ -107,7 +107,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   text of your own. **Customize alerts…** picks which, their sounds and where the banner sits.
 - **Quest alerts** (Overlays → Quest alerts, off at first): a small window that only shows up when you /con a mob that
   starts a quest, drops something one needs or is named in one of its steps, or loot an item a quest wants. It says which quest and why; click it to
-  open the quest, or its buttons for the wiki page and an Allakhazam search
+  open the quest, or its buttons for the EQL Lookup page and an Allakhazam search
   (the mob or item has them too). A mob also shows quests of other classes, last and with the class; right-click the alert to leave those out. Loot alerts are
   only for quests your classes can do. Not for items you already have enough of or quests you completed: the app
   knows from your achievements (the log, or /outputfile achievements), or you say so with **Mark as completed** in the
@@ -160,7 +160,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
     a line with nothing near it says so. What you can say back is a button that copies the `/say` command. Search it for
     any word, in one zone or all. Pets and shopkeepers' sales talk are left out. It stays in your own database.
   - **Visits**: every time you were in the zone. Right-click a mob, encounter or visit to correct it, or
-    a mob or item to look it up on the EQ Legends wiki or Allakhazam in your browser (Lucy too, for items
+    a mob or item to look it up on EQL Lookup, the EQ Legends wiki or Allakhazam in your browser (Lucy too, for items
     in your loot filter or inventory export: those files have the item id it needs). A dungeon crawl is only recognised
     once completed; tag one you left early yourself.
   - Saved in `.eq-log-parser.db` in your user folder.
@@ -173,41 +173,32 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   **New data** leaves only those where the wiki or EQL Lookup has other numbers, or none. It looks at that part of the
   screen only while the frame is open, uses the text recognition built into Windows, and sends only the item's name, to get its
   page from EQL Lookup.
-- **Database > Items tab**: about 12,000 items from the [EQ Legends wiki](https://eqlwiki.com), plus anything in your own log it lacks.
-  - Search by name, effect, mob or zone; filter by slot, class, and what you hold or looted; click a column to sort (best first).
-  - An item shows its stats and where yours is, then: what you looted it from, its quests (reward, hand in or only
-    mentioned), who drops it with level and chance, who sells it, how it is made and what it is used to make.
-  - Pick a row for a button that copies its `/way`, opens the quest or shows the other item; double-click does the same.
-    Double-click an item in the NPC or Quests tab to open it here.
-  - **+ slider**: the stats at +0 to +11, starting at your own + (from the inventory export), with a box for a filled Amplification
-    slot at +11. The rules are those of the wiki's slider, checked against item windows of two +11 weapons in game; amplified
-    armor and items that list their own Void resist are not confirmed. At a + you read with the item reader, it shows the numbers of your item window instead.
-    An item whose window says it cannot be upgraded gets no slider. Damage bonus is for character level 55.
-  - The app itself never contacts the wiki for this;
-    `tools/build_items.py` rebuilds the list. Wiki content is CC BY-NC-SA 4.0 and must stay free.
-- **Database > Quests tab + quest tracker**: about 900 quests from the [EQ Legends wiki](https://eqlwiki.com).
-  - **All quests**: search by name, item, reward, giver or zone; filter by class, zone, level, only quests with a
-    walkthrough, or only quests you hold an item for. **In my zone** (in the zone list) shows the quests that start in
-    or send you to the zone you are in, and follows you as you zone. With a class picked, quests only for that class come
-    first, then those that name it among others, then the ones every class can do.
-  - Pick a quest to see its **Details** on the right. About 180 quests also have a **Walkthrough** page: a checklist with
-    progress saved per character; click a step to check it off (every class's Epic 1.0, the Crusader's Tests and the
-    Plane of Sky tests included; for tests you pick which one you're doing). Class epics have an **Epic items** page too.
-    The other quests open on the wiki.
-  - **What to say**: Details lists what you say to each NPC, in the wiki's order. Click a phrase to copy it as `/say ...`, then
-    paste it in the game's chat. Walkthrough steps that tell you to say something have the same button.
-    `tools/build_catalog.py --say` renews only these.
+- **Database > My items tab**: what you hold, looted, saved with `/say ground` or read with the item reader. Every other item, and
+  the stats, drops, vendors, recipes and + slider, are on [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev).
+  - Search by name, effect, mob or zone; filter by slot, class, and what you hold, looted or read; click a column to sort (best first).
+  - An item shows where yours is, what you looted it from, where you found it on the ground, and what its item window said.
+  - **Open on EQL Lookup** opens its page at the + of the one you hold.
+  - Double-click an item in the NPC or Quests tab to open it here; one that is not yours opens on EQL Lookup.
+- **Database > Quests tab + quest tracker**: the quests you track. Every quest is on [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev).
+  - **My quests**: about 180 quests with a checklist, and the ones you completed. Progress is saved per character; click a step to
+    check it off (every class's Epic 1.0, the Crusader's Tests and the Plane of Sky tests included; for tests you pick which one
+    you're doing). The tracked quest is first, then those for your classes. Class epics have an **Epic items** page too.
+  - Steps that tell you to say something have a button that copies the `/say ...`, to paste in the game's chat.
+  - A quest without a checklist opens on EQL Lookup. Right-click one under **Items you hold** to mark it as completed.
   - **Track in overlay** puts a quest in the quest tracker overlay, which shows either the current and next step or the
     full walkthrough. The tracked quest stays on top of the list.
-  - With the game's exports (`/outputfile achievements` and `/outputfile faction` in game) Details also shows a quest's
+  - With the game's exports (`/outputfile achievements` and `/outputfile faction` in game) a quest also shows its
     achievement (done quests turn green) and the faction standing it needs, checked against yours.
   - **Items you hold**: the items in your `/outputfile inventory` export (plus loot since) that a quest's page names, and
     which quests those are. **Just looted** at the top lists the newest ones you kept, so you don't have to search.
     "Hand in" = the page says to give it; "Mentioned" = named for any other reason, so check the page first.
     The buttons show only what is worn, in your bags, in the bank, the shared bank or on a key ring, and each item says
     which bag it is in. The epic tracker and quest steps say it too. It is as old as your last `/outputfile inventory`.
-  - `tools/build_catalog.py` rebuilds the quest list and `tools/build_quests.py` the epic walkthroughs (a few seconds
-    each). The app itself never contacts the wiki for them.
+  - `tools/build_catalog.py` rebuilds the quest list, `tools/build_quests.py` the epic walkthroughs and `tools/build_items.py` the items
+    (from the [EQ Legends wiki](https://eqlwiki.com), CC BY-NC-SA 4.0, must stay free). Quest alerts, the item reader, sharing and
+    the EQL Lookup site use them. The app itself never contacts the wiki.
+- **Links to EQL Lookup**: items, quests, NPCs and factions open there in your browser. The first one you open also fetches the site's list
+  of pages, to find the right address. What the site has no page for (Velious) opens on the wiki.
 - **Epic items and waypoints**: epic steps that hand you an item you already hold (inventory
   export + loot since) check themselves off once; uncheck one and it stays unchecked. Each
   epic has an **Epic items** page with how many you hold against how many you need. Items another

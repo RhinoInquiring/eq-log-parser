@@ -8,6 +8,7 @@ from tkinter import messagebox, simpledialog, ttk
 from urllib.parse import quote_plus
 
 import mobdb
+from lookup import open_page
 
 # by name: these number items their own way, not by the game's item ids as Lucy does
 SITES = {'EQ Legends wiki': 'https://eqlwiki.com/index.php?search=', 'Allakhazam': 'https://everquest.allakhazam.com/db/search?q='}
@@ -207,7 +208,7 @@ class DatabaseTab:
         self.buttons = None  # what the version buttons were drawn for
         self.icon = lambda item: ''   # these two are set by the app once the game's folder is known
         self.item_id = lambda item: None
-        self.open_item = lambda item: None   # shows it in the Items tab; set by the app
+        self.open_item = lambda item: None   # shows it in My items; set by the app
         self.copy, self.me = lambda cmd, button: None, ''   # puts a command on the clipboard; your character's name; set by the app
         self.frame = ttk.Frame(parent)
         body = ttk.PanedWindow(self.frame, orient='horizontal')
@@ -454,7 +455,8 @@ class DatabaseTab:
         self.redraw()
 
     @staticmethod
-    def _links(menu, name):
+    def _links(menu, kind, name, zone=''):
+        menu.add_command(label='Open on EQL Lookup', command=lambda: open_page(kind, name, zone))
         for site in SITES:
             menu.add_command(label=f'Look up on {site}', command=lambda site=site: webbrowser.open(lookup_url(site, name)))
 
@@ -464,8 +466,8 @@ class DatabaseTab:
             self.open_item(e.widget.item(iid, 'text').strip())
 
     def _item_links(self, menu, name):
-        menu.add_command(label='Show in the Items tab', command=lambda: self.open_item(name))
-        self._links(menu, name)
+        menu.add_command(label='Show in My items', command=lambda: self.open_item(name))
+        self._links(menu, 'item', mobdb.split_plus(name)[0])
         n = self.item_id(name)
         if n and n < LEGENDS_IDS:
             menu.add_command(label='Open on Lucy', command=lambda: webbrowser.open(f'{LUCY}{n}'))
@@ -482,7 +484,7 @@ class DatabaseTab:
             if m:
                 if m['name'].lower() in self.talk.talk:
                     menu.add_command(label='What it says', command=lambda: (self.nb.select(self.talk.page), self.talk.open(m['name'])))
-                self._links(menu, m['name'])
+                self._links(menu, 'npc', m['name'], self.zone)
                 menu.add_separator()
                 for at in m['spawns']:
                     menu.add_command(label=f'Copy spawn point /way {at[0]:.0f}, {at[1]:.0f}', command=lambda at=at: self.copy(f'/way {at[0]:.0f}, {at[1]:.0f}', None))

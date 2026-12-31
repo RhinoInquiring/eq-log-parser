@@ -27,6 +27,7 @@ import factions
 import itemread
 import itemtab
 import link
+import lookup
 import mobdb
 import questalert
 import raids
@@ -516,10 +517,11 @@ class App:
         self.db_tab = dbtab.DatabaseTab(data, make_tree, self.lock)
         data.add(self.db_tab.frame, text='NPC')
         data.add(self.quest_tab.frame, text='Quests')
-        self.item_tab = itemtab.ItemTab(data, make_tree, self.lock, self.open_quest, self.quest_tab.copy_way)
-        data.add(self.item_tab.frame, text='Items')
+        self.item_tab = itemtab.ItemTab(data, make_tree, self.lock, self.quest_tab.copy_way)
+        data.add(self.item_tab.frame, text='My items')
         self.db_tab.copy = self.quest_tab.copy_way
         self.db_tab.open_item = self.quest_tab.catalog.open_item = self.open_item
+        self.quest_tab.catalog.open_quest = self.open_quest
         self.fac_tab = factions.FactionTab(player, make_tree, self.lock, self.open_quest, self.quest_tab.copy_way)
         player.add(self.fac_tab.frame, text='Factions')
         self.aa_tab = aas.AATab(player, make_tree, self.lock, self.quest_tab.copy_way)
@@ -717,7 +719,7 @@ class App:
         else:
             self.quest_al = questalert.QuestAlert(self.root, self.show_quest_window, self._qalert_closed, sample)
             self.quest_al.completed, self.quest_al.on_complete = self.quest_tab.completed, self.quest_tab.mark_complete
-            self.quest_al.on_spawn = self.save_spawn
+            self.quest_al.on_spawn, self.quest_al.zone = self.save_spawn, self.current_zone
             self.show_qalert.set(True)
             self._remember_overlay(True, 'quest_alert_open')
 
@@ -733,9 +735,9 @@ class App:
         self._remember_overlay(False, 'quest_alert_open')
 
     def show_quest_window(self, title):
-        self.open_quest(title)
-        self.root.deiconify()
-        self.root.lift()
+        if self.open_quest(title):
+            self.root.deiconify()
+            self.root.lift()
 
     def quest_alerts(self):
         """Looks up the mobs you conned and the items you looted since the last call."""
@@ -793,17 +795,17 @@ class App:
     def ask_site(self, item, site):
         """In a thread: what EQL Lookup has about an item, for quest_alerts()."""
         try:
-            url, page = share.ask(mobdb.split_plus(item)[0], site)
+            page = share.ask(mobdb.split_plus(item)[0], site)[1]
         except (OSError, ValueError) as e:
             log.warning('EQL Lookup did not answer about %s: %s', item, e)
-            url = page = False
-        self.quest_seen.append(('site', (item, url, page)))
+            page = False
+        self.quest_seen.append(('site', (item, page)))
 
-    def site_answer(self, al, item, url, page, own, ground, reads):
+    def site_answer(self, al, item, page, own, ground, reads):
         key, (name, rank) = epic.item_key(item), mobdb.split_plus(item)
         read = next((facts for r, _, _, facts in reads.get(key, ()) if r == rank and facts['name'].lower() == name.lower()), None)
         al.answer(item, questalert.sources(item, own.get(key, {}).get('src', {}), self.current_zone(), ground.get(key, {}).get('spots', ()), page['drops'] if page else ()),
-                  'EQL Lookup did not answer.' if page is False else itemtab.looked_up(name, min(rank, itemtab.TOP), page, read), [('EQL', url)] if url else [])
+                  'EQL Lookup did not answer.' if page is False else itemtab.looked_up(name, min(rank, itemtab.TOP), page, read))
 
     # ---- respawn timers and alerts ----
     def toggle_reader(self):
@@ -1047,15 +1049,25 @@ class App:
             self.quest_ov.redraw()
 
     def open_item(self, name):
-        """Show an item in the Items tab, from any other tab."""
+        """Show an item in My items, from any other tab; its page on EQL Lookup if it is not one of yours."""
+        before = self.sections.select(), self.data_tabs.select()
         self.sections.select(self.data_tabs)
         self.data_tabs.select(self.item_tab.frame)
-        self.item_tab.open(name)
+        self.root.update_idletasks()
+        self.fill_tabs()   # a tab is filled when it is first on screen
+        if not self.item_tab.open(name):
+            self.data_tabs.select(before[1])
+            self.sections.select(before[0])
+            lookup.open_page('item', mobdb.split_plus(name)[0])
 
     def open_quest(self, title):
+        """Show a quest's checklist, or its page on EQL Lookup if it has none (then False)."""
+        if not self.quest_tab.status(title):
+            lookup.open_page('quest', title)
+            return False
         self.sections.select(self.data_tabs)
         self.data_tabs.select(self.quest_tab.frame)
-        self.quest_tab.catalog.open(title)
+        return self.quest_tab.catalog.open(title)
 
     def bag_counts(self):
         """Inventory.live(): how many of each item you hold, names, places and highest +; the export and the log since it."""
@@ -1842,7 +1854,6 @@ class App:
                 self.progress.mark_held(qd['char'], self.bag)
             qd['bag'] = stamp
             self.quest_tab.set_char(qd['char'], qd['classes'], self.exports, self.bag, counts, stamp, where)
-            self.quest_tab.catalog.set_zone(self.current_zone())
             self.quest_tab.catalog.set_loot(catalog.recent_loot(p.sessions))
             if self.quest_ov:
                 self.quest_ov.exports, self.quest_ov.bag, self.quest_ov.where = self.exports, self.bag, where

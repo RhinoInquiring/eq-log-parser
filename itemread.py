@@ -828,7 +828,7 @@ if __name__ == '__main__':
     girdle = {**hoop, 'exaltations': {'Focus': 'Bone-Clasped Girdle (Exaltation)', 'Click': 'Enshroudcd Vei1 (Exaltation)', 'Worn': 'Enshrouded Veil (Exaltation)'}}
     assert itemtab.added(girdle) == {'Focus': 'Bone-Clasped Girdle'} and itemtab.compare(girdle)[0] and itemtab.compare(girdle)[1].endswith('Added: Focus from Bone-Clasped Girdle')
     assert not itemtab.compare({**girdle, 'exaltations': {'Amplification': 'Bone-Clasped Girdle (Exaltation)'}})[0]
-    kids = itemtab.sections(veil_item, None, reads=[(2, 0, 5.0, {**girdle, 'effects': {'Focus': 'Burning Affliction III', 'Click': 'Shrink'}})])[0][1][0][5]
+    kids = itemtab.sections(None, reads=[(2, 0, 5.0, {**girdle, 'effects': {'Focus': 'Burning Affliction III', 'Click': 'Shrink'}})])[0][1][0][5]
     assert [k[1] for k in kids if 'effect' in k[0]] == ['Burning Affliction III  ·  added, from Bone-Clasped Girdle', 'Shrink'], kids
     claw = {'name': 'Claw of the Savage Spirit', 'rank': 0, 'amp': False, 'stats': {'STA': ('15', 0), 'HP': ('125', 0), 'DAMAGE': ('13', 0)}}
     assert itemtab.wiki_name(claw).endswith('(Claw 2)') and itemtab.wiki_name(hoop) == hoop['name']
@@ -875,7 +875,7 @@ if __name__ == '__main__':
     f = told('10 Item Upgrade:|200 2\n10 Item Max Tier.|200 1')   # that Tier is not the item's own
     assert f['fixed'] and f['stats']['ITEM UPGRADE'] == ('2', 0) and f['stats']['ITEM MAX TIER'] == ('1', 0) and f['stats']['AC'] == ('7', 0), f
     assert itemtab.fixed([(0, 0, 5.0, f)]) and itemtab.compare({**f, 'site': None})[1].startswith('Cannot be upgraded  ·  END 30')
-    assert itemtab.sections(veil_item, None, reads=[(0, 0, 5.0, f)])[0][1][0][0].startswith('Cannot be upgraded  ·')
+    assert itemtab.sections(None, reads=[(0, 0, 5.0, f)])[0][1][0][0].startswith('Cannot be upgraded  ·')
     f = understand([words(veil.replace('Class: ALL', 'Class: None').replace('Race: A1 1', 'Race: None').replace('60 Face\n', ''))] * 3, known, spells)
     assert (f['class'], f['race'], f['slots']) == ('NONE', 'NONE', ''), f
     page = """

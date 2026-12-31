@@ -11,7 +11,6 @@ import secrets
 import threading
 import time
 import tkinter as tk
-import unicodedata
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -24,9 +23,9 @@ import itemtab
 import mobdb
 from applog import log
 from link import QUIET, _NoRedirect
+from lookup import SITE, slug
 from overlay import load_cfg, save_cfg
 
-SITE = 'https://eql-lookup.eqllogparser.workers.dev'   # "share": {"site": "http://localhost:8788"} in the settings file: another one, for tests
 KEY = re.compile(r'[\w-]{20,100}', re.A)
 PAUSE = 1                # seconds between two reports
 LOOK = 5                 # seconds between two looks for something to send
@@ -37,12 +36,6 @@ YEAR = 1767225600        # 2026-01-01: a report's rev is the seconds since then,
 
 
 # ---- what the site has ----
-def slug(name):
-    """An item's address on the site: the same rule as slug() in its tools/build_data.py."""
-    s = unicodedata.normalize('NFKD', name).encode('ascii', 'ignore').decode().lower()
-    return re.sub(r'[^a-z0-9]+', '-', re.sub(r"['`]", '', s)).strip('-')[:120] or 'x'
-
-
 @lru_cache(500)
 def ask(name, site=SITE):
     """(address, facts) of an item's page on the site, (None, None) if it has none. OSError or ValueError if the site does not answer: never kept.
