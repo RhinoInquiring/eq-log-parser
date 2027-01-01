@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 import webbrowser
 from collections import defaultdict
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from urllib.parse import quote, quote_plus
 
 from applog import log
@@ -177,6 +177,28 @@ class Data:
         if found not in self.drops[plain(who)]:
             self.drops[plain(who)].append(found)
 
+    @cached_property
+    def everything(self):
+        """A row per page of the site for find(), found by what the site's own search finds it by."""
+        ix, out = self.index or {}, []
+        zone = lambda n: ix['zones'][n][0] if n >= 0 else ''
+
+        def add(kind, name, at, info='', more=''):
+            out.append({'kind': kind, 'name': name, 'address': f'/{kind}/{at or slug(name)}', 'info': info, 'text': f'{name} {more}'})
+        for name, at, *_ in ix.get('zones', ()):
+            add('zone', name, at)
+        for r, i in zip(ix.get('items', ()), self.items):
+            add('item', r[0], i['slug'], ', '.join(i['slots']), ' '.join(ix['spells'][s][0] for s in r[6]))
+        for name, at_zone, level, *_, at in ix.get('mobs', ()):
+            add('npc', name, at, ' · '.join(x for x in (zone(at_zone), level and f'level {level}') if x), zone(at_zone))
+        for name, at_zone, _, giver, _, *at in ix.get('quests', ()):
+            add('quest', name, *at or [''], zone(at_zone), f'{giver} {zone(at_zone)}')
+        for s in ix.get('spells', ()):
+            add('spell', s[0], s[4] if len(s) > 4 else '', s[3] if len(s) > 3 else '')
+        for name, _, _, _, _, *at in ix.get('factions', ()):
+            add('faction', name, *at or [''])
+        return out
+
     def __bool__(self):
         return self.index is not None
 
@@ -194,8 +216,9 @@ def typos(a, b):
     return last[-1]
 
 
-def find_quests(text, pool):
-    """(quests found, best first; spelled nearly like it?), as the site's search.js does it, but also by reward and item. Without text all of them."""
+def find(text, pool):
+    """(rows found, best first; spelled nearly like it?), as the site's search.js does it. A row of pool has its name and text, what it is found by.
+    Without text all of them."""
     bare = lambda s: re.sub("['`’]", '', s.lower())
     words = bare(text).split()
     if not words:
@@ -306,6 +329,11 @@ def address(found, site, kind, name, zone='', plus=None):
     return site + hits[0][0] + (f'?plus={rank}{"&amp=0" if rank == 11 and not amp else ""}' if rank else '')
 
 
+def open_url(path):
+    """Opens an address of the site, such as /quest/slave-keys."""
+    webbrowser.open(site() + path)
+
+
 def open_page(kind, name, zone='', plus=None):
     _open(address, kind, name, zone, plus)
 
@@ -356,9 +384,12 @@ if __name__ == '__main__':
     g = d.names['ghoulbane']
     assert d and g['slots'] == ['PRIMARY'] and g['classes'] == ['PAL'] and g['stats']['DAMAGE'] == 15 and d.icons['ghoulbane'] and 'upper guk' in g['text']
     assert d.by_key['bone chips'][0]['name'] == 'Bone Chips' and [i['name'] for i in d.by_key["bone chips (golin's)"]] == ["Bone Chips (Golin's)"]
-    names = lambda s, pool=None: [q['name'] for q in find_quests(s, d.quests.values() if pool is None else pool)[0]]
+    names = lambda s, pool=None: [q['name'] for q in find(s, d.quests.values() if pool is None else pool)[0]]
     assert names('slave keys') == ['Slave Keys'] and names('crusaders TESTS') == ["Crusader's Tests"] and names('trumpy')[0] == 'Honey Mead for Trumpy'
-    assert find_quests('slvae kesy', d.quests.values()) == ([d.quests['Slave Keys']], True) and names('zzzzzz') == [] and len(names('')) == len(d.quests)
+    assert find('slvae kesy', d.quests.values()) == ([d.quests['Slave Keys']], True) and names('zzzzzz') == [] and len(names('')) == len(d.quests)
+    every = lambda s: [(e['kind'], e['name']) for e in find(s, d.everything)[0]]
+    assert ('quest', 'Slave Keys') in every('slvae kesy') and every('ghoulbane')[0] == ('item', 'Ghoulbane') and every('halas')[0] == ('zone', 'Halas')
+    assert next(e['address'] for e in d.everything if e['name'] == 'Slave Keys') == '/quest/slave-keys' and Data().everything == []
     assert typos('slvae', 'slave') == 1 and typos('abc', '') == 3 and names('epic')[0].endswith('Epic Quest')
     assert zone_keys('Burning Woods') <= d.quests['Druid Epic Quest']['zones']
     q = d.quests['Druid Epic Quest']

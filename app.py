@@ -31,6 +31,7 @@ import lookup
 import mobdb
 import questalert
 import raids
+import search
 import catalog
 import quests
 import resume
@@ -39,7 +40,7 @@ import timers
 import update
 from overlay import CustomizeWindow, EpicOverlay, Overlay, QuestOverlay, load_cfg, save_cfg, short
 
-__version__ = '0.11.0.1'
+__version__ = '0.11.0.2'
 LOG_DIR = r'D:\EverQuest Legends\Logs'
 BREAK_COLS = ('Damage', 'DPS', '%', 'Hits', 'Max', 'Crit %', 'Avg', 'Proc %', 'Healing', 'Taken')
 BREAK_W = (85, 60, 45, 50, 65, 55, 60, 55, 75, 75)
@@ -420,7 +421,7 @@ class PlayerReview:
 class App:
     def __init__(self, root, path):
         self.root, self.parser, self.stop, self.overlay, self.icons = root, None, None, None, None
-        self.epic, self.inventory, self.custom, self.quest_ov = None, None, None, None
+        self.epic, self.inventory, self.custom, self.quest_ov, self.search_ov = None, None, None, None, None
         self.progress, self.site_there = quests.Progress(), False
         threading.Thread(target=lookup.keep_loading, daemon=True).start()
         self.lock = threading.Lock()
@@ -455,7 +456,7 @@ class App:
         # app controls sit on the right of the section tab row
         ctl = ttk.Frame(root)
         ctl.place(in_=sections, relx=1.0, x=-10, y=6, anchor='ne')   # follows the tab row below the update banner
-        self.show_dps, self.show_epic, self.show_quest, self.show_timers, self.show_bosses, self.show_qalert = (tk.BooleanVar(value=False) for _ in range(6))
+        self.show_dps, self.show_epic, self.show_quest, self.show_timers, self.show_bosses, self.show_qalert, self.show_search = (tk.BooleanVar(value=False) for _ in range(7))
         self.alerts_on, self.show_reader = tk.BooleanVar(value=self.alerts.s['on']), tk.BooleanVar(value=False)
         self.click_through = tk.BooleanVar(value=False)
         ov = ttk.Menubutton(ctl, text='Overlays')
@@ -463,6 +464,7 @@ class App:
         m.add_checkbutton(label='DPS meter', variable=self.show_dps, command=self.toggle_overlay)
         m.add_checkbutton(label='Epic item tracker', variable=self.show_epic, command=self.toggle_epic)
         m.add_checkbutton(label='Quest tracker', variable=self.show_quest, command=self.toggle_quest)
+        m.add_checkbutton(label='EQL Lookup search', variable=self.show_search, command=self.toggle_search)
         m.add_checkbutton(label='Respawn timers', variable=self.show_timers, command=self.toggle_timers)
         m.add_checkbutton(label='Raid bosses left', variable=self.show_bosses, command=self.toggle_bosses)
         m.add_checkbutton(label='Quest alerts (/con, loot, /say lookup, /say ground, /loc)', variable=self.show_qalert, command=self.toggle_qalert)
@@ -607,6 +609,8 @@ class App:
             self.toggle_epic()
         if load_cfg().get('quest_open'):
             self.toggle_quest()
+        if load_cfg().get('search_open'):
+            self.toggle_search()
         if load_cfg().get('timers_open'):
             self.toggle_timers()
         if load_cfg().get('bosses_open'):
@@ -713,6 +717,19 @@ class App:
         self.quest_ov = None
         self.show_quest.set(False)
         self._remember_overlay(False, 'quest_open')
+
+    def toggle_search(self):
+        if self.search_ov:
+            self.search_ov.close()
+        else:
+            self.search_ov = search.SearchOverlay(self.root, self._search_closed)
+            self.show_search.set(True)
+            self._remember_overlay(True, 'search_open')
+
+    def _search_closed(self):
+        self.search_ov = None
+        self.show_search.set(False)
+        self._remember_overlay(False, 'search_open')
 
     def toggle_qalert(self, sample=True):
         if self.quest_al:
@@ -1831,6 +1848,8 @@ class App:
             if self.epic:
                 self.epic.class_icon, self.epic.item_icon = self.icons.class_icon, self.icons.item_named
                 self.epic.update(ep)
+            if self.search_ov:
+                self.search_ov.update()
             if self.timer_ov:
                 self.timer_ov.update(td)
             if self.boss_ov:

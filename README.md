@@ -138,6 +138,8 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   - Untick **Only kills and loot** to also send levels and health of NPCs, their hardest melee hit, faction changes, and items you saved with `/say ground` with their spot.
   - Never sent: your character's name, other players, pets, chat, what NPCs say, your damage. A one-word name the site does not know could be a player, so it stays on your PC.
   - As with any website, the site sees your internet address and the time when you send; that is soon after you leave a zone.
+- **EQL Lookup search** (Overlays → EQL Lookup search): a small search box over the game. Type a name, misspelled is fine, and click an item, NPC, quest,
+  zone, spell or faction to open its page in your browser; Enter opens the first one. Esc gives the keyboard back to the game.
 - **Epic tracker**: a second overlay listing the Epic 1.0 quest items for the zone you are in,
   your classes first (read from `/who`), with a ✓ on items you have. "Have" comes from the
   game's inventory export (type `/outputfile inventory` in game) plus what you looted, merged, destroyed or handed in since.

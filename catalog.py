@@ -8,7 +8,7 @@ from tkinter import ttk
 
 from dbtab import fill
 from epic import CLASSES, PLACES, item_key, where_text
-from lookup import data, find_quests, open_page, row, site, zone_keys
+from lookup import data, find, open_page, row, site, zone_keys
 
 MINE, EVERY, ZONE, CLASS = 'My quests', 'All quests', 'In my zone', 'For my classes'
 ACCENT, GOOD = '#e0a84e', '#4fbf6a'
@@ -254,7 +254,7 @@ class CatalogPages:
         elif view == MINE and not words:   # a search looks through all of them
             pool = [q for q in pool if st[q['name']] or q['name'] in over]
         pool.sort(key=lambda q: q['name'].lower())
-        found, close = find_quests(words, pool)
+        found, close = find(words, pool)
         held = {q['name']: len(held_items(q, self.counts)) for q in found}
         part = {n: 2 if n in over else s['done'] / max(1, s['total']) if s else -1 for n, s in st.items()}
         if not words or self.order != 'name' or self.reverse:   # else the best match first
