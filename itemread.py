@@ -1,6 +1,6 @@
-"""Item reader: a see-through frame over the game. Drag an item window into it; its text is read with the text recognition built
+"""Item reader: a see-through frame over the game. Drag an item window into it, or a spell's (see spellread.py); its text is read with the text recognition built
 into Windows, checked, compared with EQL Lookup, and saved. Looks at the screen only: nothing is clicked or read from
-the game, and only the item's name is sent, to ask EQL Lookup for its page."""
+the game, and only the name of the item or spell is sent, to ask EQL Lookup for its page."""
 import ctypes
 import difflib
 import json
@@ -41,6 +41,7 @@ LOOKS = str.maketrans('OoIl|gqSB', '001119958')   # letters a digit is taken for
 BELOW = re.compile(r'\b((un)?modified|exalta|o\w+tation|effect|value|this)\b|exalta', re.I)
 NUMBER = re.compile(r'[+-]?\d+(\.\d+)?%?$')
 RED = '#e06c5a'
+EMPTY = 'Drag an item or spell window in here'
 
 OCR = r'''
 $ErrorActionPreference = 'Stop'
@@ -568,7 +569,7 @@ class Reader:
             self.c.bind(event, f)
         self.before = self.done = self.box = self.result = None   # last picture; the one read; where its item window was; what came out
         self.busy, self.wait, self.said = False, 0, None
-        self.say('Drag an item window in here', DIM)
+        self.say(EMPTY, DIM)
         self.job = t.after(self.LOOK, self.look)
         threading.Thread(target=self.catch_up, daemon=True).start()
 
@@ -698,6 +699,14 @@ class Reader:
             for rows in map(lines, found):
                 header(rows)   # says so if there are two windows
             box = window(found, *im.size)
+            if not box:
+                import spellread   # it takes its text recognition from here
+                if at := spellread.find(found, *im.size):
+                    facts = spellread.read(im, found, at, spellread.known())
+                    if facts:
+                        spellread.ask_site(facts)
+                    self.result = facts, facts and (*at[:3], at[4]), ''
+                    return
             facts = read_window(im.crop(box), known, spells) if box else None
             if facts and 'stats' in facts:
                 ask_site(facts)
@@ -722,7 +731,7 @@ class Reader:
         self.box = box and tuple(map(int, box))
         said = json.dumps([facts, problem])
         again, self.said = said == self.said and (facts or problem), said
-        if again and self.text != 'Drag an item window in here':   # still the same window: it is saved, or why not is on the bar
+        if again and self.text != EMPTY:   # still the same window: it is saved, or why not is on the bar
             self.wait = time.monotonic() + 2
             return
         if problem:
@@ -731,10 +740,17 @@ class Reader:
             self.wait = time.monotonic() + 2
         elif not facts:
             if self.text != 'Not saved' or self.more:
-                self.say('Drag an item window in here', DIM)
+                self.say(EMPTY, DIM)
             self.wait = time.monotonic() + 2   # the game is moving in the frame: no need to try all the time
         elif not self.app.db:
             self.say('Not saved', RED, 'The database could not be opened: see App logs')
+        elif 'effects' in facts and 'stats' not in facts:   # a spell
+            import spellread
+            with self.app.lock:
+                spellread.save(self.app.db, facts)
+            same, other = spellread.verdict(facts)
+            log.info('Spell read: %s; %s', spellread.title(facts), other)
+            self.say(f'Saved  ·  {spellread.title(facts)}', HEAL if same else ACCENT, other)
         else:
             with self.app.lock:
                 save(self.app.db, facts)

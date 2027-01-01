@@ -36,11 +36,12 @@ import catalog
 import quests
 import resume
 import share
+import spellread
 import timers
 import update
 from overlay import CustomizeWindow, EpicOverlay, Overlay, QuestOverlay, load_cfg, save_cfg, short
 
-__version__ = '0.12.0'
+__version__ = '0.12.0.1'
 LOG_DIR = r'D:\EverQuest Legends\Logs'
 BREAK_COLS = ('Damage', 'DPS', '%', 'Hits', 'Max', 'Crit %', 'Avg', 'Proc %', 'Healing', 'Taken')
 BREAK_W = (85, 60, 45, 50, 65, 55, 60, 55, 75, 75)
@@ -469,7 +470,7 @@ class App:
         m.add_checkbutton(label='Raid bosses left', variable=self.show_bosses, command=self.toggle_bosses)
         m.add_checkbutton(label='Quest alerts (/con, loot, /say lookup, /say ground, /loc)', variable=self.show_qalert, command=self.toggle_qalert)
         m.add_checkbutton(label='Alerts', variable=self.alerts_on, command=self.toggle_alerts)
-        m.add_checkbutton(label='Item reader (saves the stats of an item window)', variable=self.show_reader, command=self.toggle_reader)
+        m.add_checkbutton(label='Item reader (saves the window of an item or spell)', variable=self.show_reader, command=self.toggle_reader)
         m.add_separator()
         m.add_command(label='Customize alerts…', command=self.customize_alerts)
         m.add_command(label='Customize DPS meter…', command=self.customize)
@@ -522,6 +523,8 @@ class App:
         data.add(self.quest_tab.frame, text='Quests')
         self.item_tab = itemtab.ItemTab(data, make_tree, self.lock, self.quest_tab.copy_way)
         data.add(self.item_tab.frame, text='My items')
+        self.spell_tab = spellread.SpellTab(data, make_tree, self.lock)
+        data.add(self.spell_tab.frame, text='Spells read')
         self.db_tab.copy = self.quest_tab.copy_way
         self.db_tab.open_item = self.quest_tab.catalog.open_item = self.open_item
         self.quest_tab.catalog.open_quest = self.open_quest
@@ -1885,6 +1888,7 @@ class App:
                     self.db_tab.me = p.me
                     self.db_tab.update(self.db, self.recorder.changes)
                     self.raid_tab.update(self.db, self.recorder.changes, qd['char'], self.exports.raids, self.exports.ach_mtime, now)
+                    self.spell_tab.update(self.db)
                     self.item_tab.update(self.db, self.recorder.loot_changes, stamp, counts, names, where, best, qd['classes'])
             self.fill_tabs = fill_tabs
             fill_tabs()

@@ -175,6 +175,9 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   **New data** leaves only those where EQL Lookup has other numbers, or none. It looks at that part of the
   screen only while the frame is open, uses the text recognition built into Windows, and sends only the item's name, to get its
   page from EQL Lookup.
+  - **Spells too**: drag the window of a spell into the same frame. Its rank, levels, mana, times and effects are saved and listed in **Database > Spells read**, with
+    what EQL Lookup has otherwise. Mana, cast time and duration at your rank are saved but not compared, because your own bonuses are in them.
+    The caster's name on a buff's window is never saved. If the effects are out of sight, make the window taller; for a spell such as Clarity II, open it where its Tier shows.
 - **Database > My items tab**: what you hold, looted, saved with `/say ground` or read with the item reader. Every other item, and
   the drops, vendors, quests and recipes, are on [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev).
   - Search by name, spell or zone; filter by slot, class, and what you hold, looted or read; click a column to sort (best first).
