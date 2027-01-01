@@ -7,11 +7,10 @@ import webbrowser
 
 import catalog
 from alerts import SOUNDS, play
-from dbtab import lookup_url
 from eqlog import RE_LOOT
 from epic import item_key, plain_name
 from itemtab import linked
-from lookup import data, open_page, plain, zone_keys
+from lookup import data, lookup_url, open_page, plain, zone_keys
 from quests import COMMON
 from mobdb import RE_CON, RE_GROUND, RE_LOOKUP, clean
 from overlay import (ACCENT, BG, BOLD, CARD, DIM, FG, FONT, HEAD, HEAD_BG, HEAL, LINE_DIM, PAD, SMALL, Overlay, clip)
@@ -161,14 +160,17 @@ def text(r):
 
 
 def pages(quest):
-    """[(button, what to call or address)]: the quest's page on EQL Lookup, and a search because Allakhazam has its own names for some."""
-    return [('EQL', lambda: open_page('quest', quest)), ('Alla', lookup_url('Allakhazam', re.sub(r'\s*\([^)]*\)$', '', quest)))]
+    """[(button, what to call or address)]: the quest's page on EQL Lookup, and a search on the others, which have their own names for some."""
+    return _pages('quest', quest)
+
+
+def _pages(kind, name, zone=''):
+    return [('EQL', lambda: open_page(kind, name, zone)), ('Wiki', lookup_url('EQ Legends wiki', name)), ('Alla', lookup_url('Allakhazam', name))]
 
 
 def name_pages(kind, name, zone=''):
     """The same for an item or mob: without its '+5'."""
-    name = plain_name(name)
-    return [('EQL', lambda: open_page(kind, name, zone)), ('Alla', lookup_url('Allakhazam', name))]
+    return _pages(kind, plain_name(name), zone)
 
 
 class QuestAlert(Overlay):
@@ -489,8 +491,8 @@ if __name__ == '__main__':
     got = lookup_rows('Bone Chips', {}, ['Monk'])
     assert len(got) == 2 and got[0]['kind'] == LOOT and len({r['quest'] for r in got}) == len(got)
     assert ('A Job for Nanrum', GIVES) in [(r['quest'], r['kind']) for r in lookup_rows('Hematite', {})]
-    assert name_pages('item', 'Helm of Rile +5')[1][1] == lookup_url('Allakhazam', 'Helm of Rile') and name_pages('npc', 'a gnoll')[1][1] == lookup_url('Allakhazam', 'gnoll')
-    assert pages('Bone Chips (Kaladim)')[1][1] == lookup_url('Allakhazam', 'Bone Chips')
+    assert [n for n, _ in pages('Q')] == ['EQL', 'Wiki', 'Alla'] and name_pages('item', 'Helm of Rile +5')[2][1] == lookup_url('Allakhazam', 'Helm of Rile') and name_pages('npc', 'a gnoll')[2][1] == lookup_url('Allakhazam', 'gnoll')
+    assert pages('Bone Chips (Kaladim)')[2][1] == lookup_url('Allakhazam', 'Bone Chips')
 
     # the question about a spawn point, in a window nobody sees
     import overlay

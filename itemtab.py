@@ -11,7 +11,7 @@ from tkinter import ttk
 import catalog
 from epic import CLASSES, item_key, where_text
 from applog import log
-from lookup import data, item_page, open_page
+from lookup import data, item_page, site_button
 from mobdb import SPOT, split_plus
 
 LIMIT = 500   # ponytail: rows shown at once, a Tk tree is slow to fill with thousands; page it if narrowing is not enough
@@ -414,7 +414,8 @@ class ItemTab:
         self.title.pack(anchor='w')
         self.sub = ttk.Label(names, style='Status.TLabel')
         self.sub.pack(anchor='w')
-        self.site = ttk.Button(head, text='Open on EQL Lookup', command=self.open_site, state='disabled')
+        self.site = site_button(head, lambda: ('item', self.shown, '', (self.rank.get(), self.amp.get())))   # at the + of the slider
+        self.site.config(state='disabled')
         self.site.pack(side='right', anchor='n')
         self.up = ttk.Frame(right)   # the + to show the stats at
         self.rank, self.amp = tk.IntVar(), tk.BooleanVar()
@@ -671,10 +672,6 @@ class ItemTab:
     def do(self):
         if way := self.actions.get(next(iter(self.src.selection()), None)):
             self.copy(way[1], self.act)
-
-    def open_site(self):
-        if self.shown:   # at the + of the slider
-            open_page('item', self.shown, plus=(self.rank.get(), self.amp.get()))
 
 
 if __name__ == '__main__':

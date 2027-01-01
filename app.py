@@ -41,7 +41,7 @@ import timers
 import update
 from overlay import CustomizeWindow, EpicOverlay, Overlay, QuestOverlay, load_cfg, save_cfg, short
 
-__version__ = '0.14.0.1'
+__version__ = '0.14.0.2'
 LOG_DIR = r'D:\EverQuest Legends\Logs'
 BREAK_COLS = ('Damage', 'DPS', '%', 'Hits', 'Max', 'Crit %', 'Avg', 'Proc %', 'Healing', 'Taken')
 BREAK_W = (85, 60, 45, 50, 65, 55, 60, 55, 75, 75)
@@ -108,7 +108,7 @@ def dark_theme(root):
     st.configure('StatusBar.TFrame', background=PANEL)
     st.configure('StatusBar.TLabel', background=PANEL, foreground=DIM, font=(FONT, 9))
     st.configure('TMenubutton', background=PANEL, foreground=FG, arrowcolor=FG, padding=(10, 3))
-    st.map('TMenubutton', background=[('active', SEL)])
+    st.map('TMenubutton', background=[('active', SEL)], foreground=[('disabled', DIM)])
     st.configure('Tile.TFrame', background=PANEL)
     st.configure('TileLabel.TLabel', background=PANEL, foreground=DIM, font=(FONT, 9))
     st.configure('TileValue.TLabel', background=PANEL, foreground=FG, font=(FONT, 15, 'bold'))

@@ -13,7 +13,7 @@ from tkinter import ttk
 import lookup
 import mobdb
 from applog import log
-from lookup import data, open_page
+from lookup import data, open_page, site_button
 from quests import CONS, MAX, con
 
 ENDS = {'better': MAX, 'worse': -MAX}
@@ -174,10 +174,11 @@ class FactionTab:
         self.title.pack(anchor='w')
         self.info = ttk.Label(names, style='Status.TLabel')
         self.info.pack(anchor='w')
-        self.wiki = ttk.Button(head, text='Open on EQL Lookup', command=lambda: open_page('faction', data().factions[pages()[key(self.shown)]]))
+        self.wiki = site_button(head, lambda: ('faction', data().factions[pages()[key(self.shown)]]))
         act = ttk.Frame(right)
         act.pack(fill='x', pady=(10, 6))
-        self.act = ttk.Button(act, style='Cell.TButton', takefocus=False, command=self.do)
+        self.act = ttk.Button(act, style='Cell.TButton', takefocus=False, text='Open this quest', command=self.do)
+        self.act_npc = site_button(act, lambda: ('npc', *self.actions[self.what.selection()[0]][1:]))
         self.hint = ttk.Label(act, style='Status.TLabel')
         self.hint.pack(side='left')
         fr, self.what = make_tree(right, ('Points', 'To next', 'Level', 'Details'), (85, 60, 50, 130), ('What changes it', 235))
@@ -322,10 +323,10 @@ class FactionTab:
     def picked(self):
         kind = self.actions.get(next(iter(self.what.selection()), None), (None,))[0]
         self.act.pack_forget()
+        self.act_npc.pack_forget()
         if kind:
-            self.act.config(text='Open on EQL Lookup' if kind == 'npc' else 'Open this quest')
-            self.act.pack(side='left', padx=(0, 10), before=self.hint)
-        self.hint.config(text='or double-click the row' if kind else 'Points are from your own log. Pick a mob or a quest to open it.')
+            (self.act_npc if kind == 'npc' else self.act).pack(side='left', padx=(0, 10), before=self.hint)
+        self.hint.config(text='or double-click the row for EQL Lookup' if kind == 'npc' else 'or double-click the row' if kind else 'Points are from your own log. Pick a mob or a quest to open it.')
 
     def do(self):
         kind, *what = self.actions.get(next(iter(self.what.selection()), None), (None,))

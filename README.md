@@ -107,7 +107,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   text of your own. **Customize alerts…** picks which, their sounds and where the banner sits.
 - **Quest alerts** (Overlays → Quest alerts, off at first): a small window that only shows up when you /con a mob that
   starts a quest, drops something one needs or is named in one of its steps, or loot an item a quest wants. It says which quest and why; click it to
-  open the quest, or its buttons for the EQL Lookup page and an Allakhazam search
+  open the quest, or its buttons **EQL**, **Wiki** and **Alla** for EQL Lookup, the EQ Legends wiki or Allakhazam
   (the mob or item has them too). A mob also shows quests of other classes, last and with the class; right-click the alert to leave those out. Loot alerts are
   only for quests your classes can do. Not for items you already have enough of or quests you completed: the app
   knows from your achievements (the log, or /outputfile achievements), or you say so with **Mark as completed** in the
@@ -115,7 +115,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   sound, how long it stays, common items (left out at first), or to stop alerts for one quest.
   `/say lookup` and a linked item shows which mobs drop that item and every quest for it, for any class,
   completed or not. Who drops it and its stats come from EQL Lookup a moment later (only the name you looked up is sent), with where they differ
-  from the item window if you read it with the item reader, and an **EQL** button for the page. Others nearby can see what you say.
+  from the item window if you read it with the item reader, and the same three buttons to open it. Others nearby can see what you say.
 - **Ground items**: `/say ground` and a linked (or typed) item, then `/loc` where it lies within two minutes. The spot is saved with the zone:
   `/say lookup` shows it, and Database → My items has it with a `/way` to copy (pick **Ground items** to see all of them).
 - **Spawn points**: with quest alerts on, type `/loc` within two minutes after a mob died and the alert asks if it spawns there. Only
@@ -186,7 +186,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   - An item shows where yours is, what you looted it from, where you found it on the ground, and what its item window said.
   - **Stats and + slider**: from the item's EQL Lookup page, starting at your own +. At a + you read with the item reader, it shows the
     numbers of your item window instead. Picking an item sends its name to the site; without a connection you see what you read yourself.
-  - **Open on EQL Lookup** opens its page at the + of the slider.
+  - **Open on…** lets you pick EQL Lookup (at the + of the slider), the EQ Legends wiki or Allakhazam. Quests and factions have the same button.
   - Double-click an item in the NPC or Quests tab to open it here; one that is not yours opens on EQL Lookup.
 - **Database > Quests tab + quest tracker**: every quest of [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev); the ones you track become checklists.
   - Pick what the table lists: **My quests** (tracked and completed), **All quests**, **In my zone** (they start there or send you there; it follows you

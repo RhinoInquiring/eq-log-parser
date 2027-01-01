@@ -8,7 +8,7 @@ from tkinter import ttk
 
 from dbtab import fill
 from epic import CLASSES, PLACES, item_key, where_text
-from lookup import data, find, open_page, row, site, zone_keys
+from lookup import data, find, open_page, row, site, site_button, site_menu, zone_keys
 
 MINE, EVERY, ZONE, CLASS = 'My quests', 'All quests', 'In my zone', 'For my classes'
 ACCENT, GOOD = '#e0a84e', '#4fbf6a'
@@ -132,7 +132,7 @@ class CatalogPages:
         self.title.pack(anchor='w')
         self.btns = ttk.Frame(right)
         self.btns.pack(anchor='w', pady=(4, 6))
-        self.site = ttk.Button(self.btns, text='Open on EQL Lookup', command=lambda: open_page('quest', self.picked()))
+        self.site = site_button(self.btns, lambda: ('quest', self.picked()))
         self.site.pack(side='left')
         self.reqs = ttk.Frame(right)   # filled by the Quests tab: achievements and faction needs, checked against yours
         self.reqs.pack(fill='x', pady=(0, 6))
@@ -178,7 +178,9 @@ class CatalogPages:
         if title := self.uses.identify_row(e.y):
             self.uses.selection_set(title)
             m = tk.Menu(self.uses, tearoff=0)
-            m.add_command(label='Open on EQL Lookup', command=lambda: open_page('quest', title))
+            sub = tk.Menu(m, tearoff=0)
+            site_menu(sub, lambda: ('quest', title))
+            m.add_cascade(label='Open on', menu=sub)
             if (how := self.completed(title)) in ('', 'you'):
                 m.add_command(label='I have not completed it' if how else 'I completed it', command=lambda: (self.complete(title), self.show_uses()))
             m.tk_popup(e.x_root, e.y_root)

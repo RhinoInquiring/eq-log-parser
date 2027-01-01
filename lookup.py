@@ -7,12 +7,14 @@ import gzip
 import json
 import re
 import threading
+import tkinter as tk
 import unicodedata
 import urllib.error
 import urllib.request
 import webbrowser
 from collections import defaultdict
 from functools import cached_property, lru_cache
+from tkinter import ttk
 from urllib.parse import quote, quote_plus
 
 from applog import log
@@ -22,6 +24,8 @@ from overlay import load_cfg
 
 SITE = 'https://eql-lookup.eqllogparser.workers.dev'   # "share": {"site": "http://localhost:8788"} in the settings file: another one, for tests
 WIKI = 'https://eqlwiki.com/'
+# searched by name: these number items their own way, not by the game's item ids as Lucy does
+SITES = {'EQ Legends wiki': WIKI + 'index.php?search=', 'Allakhazam': 'https://everquest.allakhazam.com/db/search?q='}
 KINDS = {'item': ('items', 10), 'npc': ('mobs', 7), 'quest': ('quests', 5), 'faction': ('factions', 5)}   # its list, and where a row has its address if that is not slug(name)
 RETRY = 60   # seconds until the next try when the site does not answer
 # other names a zone goes by -> the game's (as zone_key writes them); a city's bare name = each of its zones
@@ -338,6 +342,29 @@ def open_page(kind, name, zone='', plus=None):
     _open(address, kind, name, zone, plus)
 
 
+def lookup_url(where, name):
+    """Search address on one of SITES. Allakhazam finds a mob without its a / an, and has no '(Kaladim)' behind a name; the wiki goes straight to
+    the page if the name is its title, a spell's for its scroll."""
+    name = name.lstrip('*')
+    name = re.sub(r'^an? |\s*\([^)]*\)$', '', name) if where == 'Allakhazam' else re.sub(r'^(Spell|Song): ', '', name)
+    return SITES[where] + quote_plus(name)
+
+
+def site_menu(menu, what):
+    """Adds the sites to choose from. what() = open_page()'s arguments, asked when one is clicked."""
+    menu.add_command(label='EQL Lookup', command=lambda: open_page(*what()))
+    for where in SITES:
+        menu.add_command(label=where, command=lambda where=where: webbrowser.open(lookup_url(where, what()[1])))
+
+
+def site_button(parent, what):
+    """A button 'Open on…' with the sites under it."""
+    b = ttk.Menubutton(parent, text='Open on…', takefocus=False)
+    b['menu'] = menu = tk.Menu(b, tearoff=0)
+    site_menu(menu, what)
+    return b
+
+
 def _open(where, *what):
     """In the background, so a slow connection does not hold up the window."""
     def work():
@@ -374,6 +401,9 @@ if __name__ == '__main__':
     assert at('npc', "Innoruuk's Chosen", 'Halas') == 'S/npc/innoruuks-chosen' and at('quest', "Crusader's Tests") == 'S/quest/crusaders-tests'
     assert at('faction', 'Anti-Mage') == 'S/faction/anti-mage' and at('item', 'Spell: Gate') == 'https://eqlwiki.com/Gate'
     assert at('npc', 'a gnoll') == 'https://eqlwiki.com/A_gnoll' and address(None, 'S', 'quest', 'Slave Keys') == 'S/quests?q=Slave+Keys'
+    assert lookup_url('Allakhazam', 'a gnoll').endswith('?q=gnoll') and lookup_url('Allakhazam', 'Bone Chips (Kaladim)').endswith('?q=Bone+Chips')
+    assert lookup_url('EQ Legends wiki', 'Bone Chips (Kaladim)').endswith('=Bone+Chips+%28Kaladim%29') and lookup_url('EQ Legends wiki', 'Spell: Gate').endswith('=Gate')
+    assert lookup_url('EQ Legends wiki', 'a gnoll').endswith('=a+gnoll')
     assert zone_keys('Kelethin') == zone_keys('The Greater Faydark') and zone_keys('West Karana') == zone_keys('The Western Plains of Karana')
     assert zone_keys('Halas, The Feerrott') == {'halas', 'feerrott'} and zone_keys('Kaladim') > zone_keys('South Kaladim')
     assert text("Give '''[[Ella|/npc/ella-x]]''' the note at {{loc|1, -2, 3}}.") == 'Give Ella the note at (1, -2, 3).'

@@ -5,13 +5,10 @@ import tkinter as tk
 import webbrowser
 from datetime import datetime
 from tkinter import messagebox, simpledialog, ttk
-from urllib.parse import quote_plus
 
 import mobdb
-from lookup import open_page
+from lookup import site_menu
 
-# by name: these number items their own way, not by the game's item ids as Lucy does
-SITES = {'EQ Legends wiki': 'https://eqlwiki.com/index.php?search=', 'Allakhazam': 'https://everquest.allakhazam.com/db/search?q='}
 LUCY = 'https://lucy.allakhazam.com/item.html?id='
 LEGENDS_IDS = 150000   # ids from here up look like items made for Legends, which Lucy (original EverQuest) lacks
 REDRAW = 5   # s between redraws while you play, so rows do not jump around during a fight
@@ -38,11 +35,6 @@ def fill(tv, rows, icon=None):
     if keep:
         tv.selection_set(keep)
     tv.yview_moveto(top)
-
-
-def lookup_url(site, name):
-    """Search address for an item or mob; a mob's leading a / an is left out."""
-    return SITES[site] + quote_plus(re.sub(r'^an? ', '', name))
 
 
 def hp_text(s):
@@ -456,9 +448,9 @@ class DatabaseTab:
 
     @staticmethod
     def _links(menu, kind, name, zone=''):
-        menu.add_command(label='Open on EQL Lookup', command=lambda: open_page(kind, name, zone))
-        for site in SITES:
-            menu.add_command(label=f'Look up on {site}', command=lambda site=site: webbrowser.open(lookup_url(site, name)))
+        sub = tk.Menu(menu, tearoff=0)
+        site_menu(sub, lambda: (kind, name, zone))
+        menu.add_cascade(label='Open on', menu=sub)
 
     def item_opened(self, e):
         iid = e.widget.identify_row(e.y)
