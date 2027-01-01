@@ -131,12 +131,13 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   account, see `relay/README.md` to run your own (enter its https address as the room code). New rooms are made
   from the code you entered last. Off until you use it. Healing and damage taken still come from your own log. Everybody needs v0.10
   or newer for this; older apps in the room are matched by zone and time alone.
-- **Share data** (off until you turn it on): helps to fill [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev), a searchable database of items and NPCs, with
+- **Share data** (on from the first start, which a window tells you; **Stop sharing** turns it off for good): helps to fill [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev), a searchable database of items and NPCs, with
   what your log sees. After you leave a zone, and are out of combat for a minute, one small report about that visit goes out in the background. Without a connection
-  it waits and goes later. You need a key from whoever runs the site. **Preview** shows every report word for word, before you turn anything on.
-  - Sent: the zone and its version, the day, whether you were in a group, how often each NPC died, its loot, chests, and each item's ID in the game once, as far as your loot filter and inventory files have it.
-  - Untick **Only kills and loot** to also send levels and health of NPCs, their hardest melee hit, faction changes, and items you saved with `/say ground` with their spot.
-  - Never sent: your character's name, other players, pets, chat, what NPCs say, your damage. A one-word name the site does not know could be a player, so it stays on your PC.
+  it waits and goes later. The app makes its own key. Only visits after the first start go, unless you tick **Also send my past visits**. **Preview** shows every report word for word.
+  - Sent: the zone and its version, the day, whether you were in a group, and for each NPC its kills, loot, levels, health, fights, faction changes, what it said (players' names become `{name}`) and where you said it spawns;
+    then chests and items you saved with `/say ground`. Items go with their ID in the game, as far as your loot filter and inventory files have it.
+  - Tick **Only kills and loot** to send just the kills, the loot and the chests.
+  - Never sent: your character's name, other players, pets, chat, what you say to an NPC, your damage. A player's name your log never gave away can be left in something an NPC said. A one-word name the site does not know could be a player, so it stays on your PC.
   - As with any website, the site sees your internet address and the time when you send; that is soon after you leave a zone.
 - **EQL Lookup search** (Overlays → EQL Lookup search): a small search box over the game. Type a name, misspelled is fine, and click an item, NPC, quest,
   zone, spell or faction to open its page in your browser; Enter opens the first one. Esc gives the keyboard back to the game.

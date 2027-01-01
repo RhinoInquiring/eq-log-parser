@@ -1,8 +1,9 @@
 """Shares what your log saw with EQL Lookup (eql-lookup.eqllogparser.workers.dev): one report per finished visit to a zone, sent in the
-background, never in a fight. Off until you turn it on. The site adds the reports of all senders up.
+background, never in a fight. On from the first start, which a window says, until you stop it. The site adds the reports of all senders up.
 
-In a report: the zone and its version, the day, if you were in a group, how often each NPC died, what it dropped (with the item's number in the game), its level and health, faction changes, and items
-you saved with /say ground. With "Only kills and loot" just the kills, the loot and its numbers. Not in it: your character, other players, pets, chat, what NPCs say, your damage. The site can tell when a report was sent."""
+In a report: the zone and its version, the day, if you were in a group, and for each NPC how often it died, what it dropped (with the item's number in the game), its level, health and fights,
+faction changes, what it said (with players' names taken out), and where you said it spawns; then chests, and items you saved with /say ground. With "Only kills and loot" just the kills, the loot and its numbers.
+Not in it: your character, other players, pets, chat, what you said to an NPC, your damage. The site can tell when a report was sent."""
 import hashlib
 import hmac
 import json
@@ -30,7 +31,11 @@ PAUSE = 1                # seconds between two reports
 LOOK = 5                 # seconds between two looks for something to send
 RETRY = 60               # seconds until the next try when the site cannot be reached
 LEAN = {'kill', 'loot', 'chest'}   # all that goes with "Only kills and loot", and the items' ids
-MAX_FACTS = 1000         # of one report, as in the site's feed.js
+OWN = 'app-'             # a key starting so was made by the app; the intake takes it without knowing it
+TERMS = 2                # what the window says goes out: 2 added what NPCs say, their fights and where they spawn. Who agreed to less is asked again
+MAX_FACTS = 2500         # of one report; the intake takes 3000 (intake/report.js of the site)
+MAX_TEXT = 500           # of a line an NPC says, as there
+SUMS = ('fights', 'secs', 'swings', 'melee', 'damage')   # of the fights with an NPC that count: how many, how long, its blows, their damage, all its damage
 YEAR = 1767225600        # 2026-01-01: a report's rev is the seconds since then, so a later one always wins, even if this database is lost
 
 
@@ -52,12 +57,22 @@ def about(n):
     return int(float(f'{n:.3g}'))
 
 
-def facts(db, v, named, edits, people, item_id=lambda name: None, lean=False):
-    """[[what, who, thing, value, times]] of a visit (a mobdb.Visit with its rows). The site's feed.js says what each means."""
+def unnamed(text, me, people):
+    """What an NPC says, without players: '{name}' for your characters (me), for people where a name can stand, and for any single word it calls
+    somebody by ("Time to die, Bob."), so also for players nobody named."""
+    text = re.sub(rf"\b(?:{'|'.join(map(re.escape, sorted(me)))})\b", '{name}', text, flags=re.I) if me else text
+    text = re.sub(r"(?<=, )[A-Z][a-z]+(?=[.!?,]|$)", '{name}', text)
+    starts = {m.end() for m in re.finditer(r"(?:^|[.!?'\"]\s+)['\"]?", text)}   # there a word has a capital anyway: a name only if a comma follows
+    return re.sub(r'\b[A-Z][a-z]+\b', lambda m: '{name}' if m[0].lower() in people and (m.start() not in starts or text[m.end():m.end() + 1] == ',') else m[0], text)
+
+
+def facts(db, v, named, edits, people, lean=False, spots=()):
+    """[[what, who, thing, value, times]] of a visit (a mobdb.Visit with its rows); grouped() makes the report of them. spots: [(mob, a, b, z)] to send along."""
     n = Counter()
     ok = lambda name: is_npc(name, people)
     n.update(('kill', mob.lower(), '', 0) for _, mob in v.kills if ok(mob))
     n.update(('level', mob.lower(), '', lvl) for _, mob, lvl, _ in v.cons if ok(mob))
+    n.update(('rare', mob.lower(), '', 0) for _, mob, _, rare in v.cons if rare and ok(mob))
     reward = {}
     for _, item, src, _ in v.loot:
         name, plus = mobdb.split_plus(item)
@@ -77,8 +92,9 @@ def facts(db, v, named, edits, people, item_id=lambda name: None, lean=False):
             best[name] = max(plus, best.get(name, 0))
         n.update(('chest', who, name, plus) for name, plus in best.items())
     top = {}
-    for mob, hp, hit in db.execute('SELECT mob, hp, top FROM stats WHERE visit=?', (v.id,)):
+    for mob, hp, hit, *sums in db.execute('SELECT mob, hp, top, 1, secs, hits, melee, dmg FROM stats WHERE visit=?', (v.id,)):
         if ok(mob):
+            n.update({(what, mob.lower(), '', 0): x for what, x in zip(SUMS, sums) if x})
             n['hp', mob.lower(), '', about(hp)] += 1
             top[mob.lower()] = max(hit, top.get(mob.lower(), 0))
     n.update(('hit', mob, '', hit) for mob, hit in top.items() if hit)
@@ -89,16 +105,53 @@ def facts(db, v, named, edits, people, item_id=lambda name: None, lean=False):
         for item in itemtab.linked(said):
             if itemtab.known(item):   # else it is whatever you typed
                 n['ground', f'{a:g}, {b:g}, {z:g}', mobdb.split_plus(item)[0], 0] += 1
+    n.update(('spawn', mob.lower(), f'{a:g}, {b:g}, {z:g}', 0) for mob, a, b, z in spots if ok(mob))
+    me = {r[0].partition('_')[0].lower() for r in db.execute('SELECT DISTINCT char FROM visits')}
+    for npc, how, cue, said in db.execute('SELECT npc, how, cue, text FROM speech WHERE visit=?', (v.id,)):
+        if ok(npc) and len(text := unnamed(said, me, people)) <= MAX_TEXT:
+            gave = cue if how == 'gave' and all(re.sub(r'^\d+ ', '', x).lower() in lookup.data().names for x in cue.split(', ')) else ''   # what you said to it stays here
+            n['say', npc.lower(), (how, gave, text), 0] += 1
     if lean:
         n = Counter({k: times for k, times in n.items() if k[0] in LEAN})
-    # an item's number in the game's own files. icons.py takes 'A Metal Pipe (Fi)' and '(Fo)' for one item, so those get none
-    n.update(('id', 'item', item, i) for item in {k[2] for k in n if k[0] in ('loot', 'chest', 'ground') and k[2]}
-             if not item.endswith(')') and (i := item_id(item)))
-    rows = [[*k, min(times, 10000)] for k, times in n.items() if len(k[1]) <= 100 and len(k[2]) <= 100]
+    rows = [[*k, min(times, 10 ** 7 if k[0] in SUMS else 10000)] for k, times in n.items() if len(k[1]) <= 100 and (k[0] == 'say' or len(k[2]) <= 100)]
     if len(rows) > MAX_FACTS:
         log.warning('Share: a visit with %d facts; the %d most frequent are sent', len(rows), MAX_FACTS)
         rows = sorted(rows, key=lambda r: -r[4])[:MAX_FACTS]
-    return sorted(rows)
+    return sorted(rows, key=lambda r: [str(x) for x in r[:3]] + r[3:])
+
+
+def grouped(rows, item_id=lambda name: None):
+    """The facts by NPC, then the chests and what lay on the ground. An item has its number in the game with it, if that is known for sure."""
+    def item(name, **more):   # icons.py takes 'A Metal Pipe (Fi)' and '(Fo)' for one item, so those get none
+        i = None if name.endswith(')') else item_id(name)
+        return {'item': name, **({'id': i} if i else {}), **more}
+    spot = lambda text: [float(x) for x in text.split(', ')]
+    mobs, chests, ground = {}, {}, []
+    for what, who, thing, value, n in rows:
+        if what == 'chest':
+            c = chests.setdefault(who, {'whose': who.split('|'), 'opened': 0, 'loot': []})
+            if thing:
+                c['loot'].append(item(thing, plus=value, n=n))
+            else:
+                c['opened'] = n
+            continue
+        if what == 'ground':
+            ground.append(item(thing, at=spot(who), n=n))
+            continue
+        m = mobs.setdefault(who, {})
+        if what == 'loot':
+            m.setdefault('loot', []).append(item(thing, plus=value, n=n))
+        elif what in ('faction', 'hand'):
+            m.setdefault(what, []).append({'faction': thing, 'points': value, 'n': n})
+        elif what in ('level', 'hp'):
+            m.setdefault(what, {})[str(value)] = n
+        elif what == 'say':
+            m.setdefault('says', []).append({'when': thing[0], **({'gave': thing[1]} if thing[1] else {}), 'text': thing[2], 'n': n})
+        elif what == 'spawn':
+            m.setdefault('spawns', []).append(spot(thing))
+        else:
+            m[what] = value if what == 'hit' else n
+    return {'mobs': mobs, 'chests': list(chests.values()), 'ground': ground}
 
 
 def load_visit(db, i):
@@ -112,28 +165,21 @@ def load_visit(db, i):
     return v
 
 
-def report(db, v, secret, char, *names):
+def report(db, v, secret, char, item_id, *more):
     """What goes out for a visit, but for its rev. Its id is always the same, and says nothing without the secret."""
-    return {'v': 1, 'id': hmac.new(secret.encode(), f'{char}|{v.start}'.encode(), hashlib.sha256).hexdigest()[:32], 'zone': v.base, 'mode': v.mode,
-            'tier': v.tier or 0, 'group': int(bool(v.party)), 'day': date.fromtimestamp(v.start).isoformat(), 'facts': facts(db, v, *names)}
+    return {'v': 2, 'id': hmac.new(secret.encode(), f'{char}|{v.start}'.encode(), hashlib.sha256).hexdigest()[:32], 'zone': v.base, 'mode': v.mode,
+            'tier': v.tier or 0, 'group': int(bool(v.party)), 'day': date.fromtimestamp(v.start).isoformat(), **grouped(facts(db, v, *more), item_id)}
 
 
 def mark(r, key, site):
-    """What was sent, by whom and where: another key or site gets everything again. The items' ids do not count: they come from other files than the log,
-    and one report with an id is enough."""
-    r = {**r, 'facts': [f for f in r['facts'] if f[0] != 'id']}
-    return hashlib.sha256(json.dumps([r, key, site]).encode()).hexdigest()[:16]
+    """What was sent, by whom and where: another key or site gets everything again. The items' ids do not count: they come from other files than the log."""
+    bare = lambda x: {k: bare(y) for k, y in x.items() if k != 'id' or 'item' not in x} if isinstance(x, dict) else [bare(y) for y in x] if isinstance(x, list) else x
+    return hashlib.sha256(json.dumps([bare(r), key, site]).encode()).hexdigest()[:16]
 
 
 # ---- which visits still have to go: the table sent is the queue's memory ----
 def init(db):
     db.execute('CREATE TABLE IF NOT EXISTS sent (char TEXT, start REAL, mark TEXT, PRIMARY KEY (char, start))')
-    # The visit that told a site an item's id. Only that one does, also when it goes again: the site forgets what a visit no longer says.
-    db.execute('CREATE TABLE IF NOT EXISTS sent_ids (site TEXT, item TEXT, char TEXT, start REAL, PRIMARY KEY (site, item))')
-
-
-def whose(key, site):
-    return hashlib.sha256(f'{key}|{site}'.encode()).hexdigest()[:16]
 
 
 class Share:
@@ -175,16 +221,18 @@ class Share:
             named, people = mobdb.named_mobs(db), private(db)
             edits = {k: (n, b) for k, n, b in db.execute('SELECT key, name, bosses FROM encounters')}
             sent = {(c, s): m for c, s, m in db.execute('SELECT char, start, mark FROM sent')}
-            told = {item: (c, s) for item, c, s in db.execute('SELECT item, char, start FROM sent_ids WHERE site=?', (whose(key, site),))}
-            ids = db.execute('SELECT id, char, start FROM visits WHERE start >= ? ORDER BY start', (since,)).fetchall()
-        for i, char, start in ids:
+            ids = db.execute('SELECT id, char, start, base FROM visits WHERE start >= ? ORDER BY start', (since,)).fetchall()
+            spots = {}   # base zone -> where you said what spawns; goes with the first visit to it
+            for zone, *at in db.execute('SELECT zone, mob, a, b, z FROM spawns'):
+                spots.setdefault(zone, []).append(at)
+        for i, char, start, base in ids:
+            here_spawn = spots.pop(base, ()) if i != here else ()
             if stop and stop.is_set():
                 break
             with app.lock:
                 v = i != here and load_visit(db, i)
-                r = v and report(db, v, secret, char, named, edits, people, item_id, lean)
-            if r and (r['facts'] or (char, start) in sent) and sent.get((char, start)) != mark(r, key, site):
-                r['facts'] = [f for f in r['facts'] if f[0] != 'id' or told.setdefault(f[2], (char, start)) == (char, start)]
+                r = v and report(db, v, secret, char, item_id, named, edits, people, lean, here_spawn)
+            if r and (r['mobs'] or r['chests'] or r['ground'] or (char, start) in sent) and sent.get((char, start)) != mark(r, key, site):
                 out.append((r, char, start))
         return out
 
@@ -233,12 +281,10 @@ class Share:
                 wait = PAUSE
                 with self.app.lock:   # saved with what the log reader saves next, or by this
                     self.app.db.execute('INSERT OR REPLACE INTO sent VALUES (?,?,?)', (char, start, mark(r, key, site)))
-                    if taken:
-                        self.app.db.executemany('INSERT OR IGNORE INTO sent_ids VALUES (?,?,?,?)', [(whose(key, site), f[2], char, start) for f in r['facts'] if f[0] == 'id'])
                     self.app.db.commit()
                 self._say(stop, '', left=len(queue), sent=taken)
             except urllib.error.HTTPError as e:
-                note, wait = {401: ('The site does not know this key.', 3600), 429: ('Enough for today; the rest goes tomorrow.', 3600),
+                note, wait = {401: ('The site does not know this key.', 3600), 403: ('The site takes no new senders now.', 3600), 429: ('Enough for today; the rest goes tomorrow.', 3600),
                                    404: ('The site does not take reports yet.', 3600), 405: ('The site does not take reports yet.', 3600)}.get(
                                        e.code, (f'The site answered with error {e.code}; trying again.', 300))
                 self._say(stop, note, True)
@@ -271,20 +317,36 @@ def own_secret():
     return s
 
 
+def new_key():
+    return OWN + secrets.token_urlsafe(24)
+
+
+def agreed(c):
+    return c.get('lean', True) or c.get('terms') == TERMS
+
+
 def begin(share):
-    """At the start of the app: go on if it was on."""
+    """At the start of the app: go on unless you stopped it. True when the window has something to tell: it is on for the first time
+    (only visits from now on go, so nothing is sent before you read it), or more would go out than you agreed to."""
     c = settings()
-    return bool(c.get('on')) and share.start(c.get('key', ''), c.get('since', 0), c.get('site', SITE), c.get('lean', True))
+    if 'on' not in c:
+        key, since = c.get('key') or new_key(), time.time()
+        if not share.start(key, since, c.get('site', SITE)):
+            return False
+        save(key=key, on=True, since=since, lean=False, terms=TERMS)
+        return True
+    if c['on'] and agreed(c):
+        share.start(c.get('key', ''), c.get('since', 0), c.get('site', SITE), c.get('lean', True))
+    return bool(c['on'] and not agreed(c))
 
 
 def as_text(r):
-    """A report as it is sent, one fact a line."""
-    one = lambda x: json.dumps(x, ensure_ascii=False)
-    return one({k: v for k, v in r.items() if k != 'facts'})[:-1] + ', "facts": [\n  ' + ',\n  '.join(map(one, r['facts'])) + '\n]}'
+    """A report as it is sent, by NPC."""
+    return json.dumps(r, ensure_ascii=False, indent=2)
 
 
 class ShareWindow:
-    def __init__(self, root, share):
+    def __init__(self, root, share, first=False):
         self.share = share
         self.top = t = tk.Toplevel(root, bg='#1b1d23')
         t.title('Share with EQL Lookup')
@@ -293,11 +355,14 @@ class ShareWindow:
         b.pack()
         say = lambda text, dim=False, pad=(0, 0): ttk.Label(b, text=text, justify='left', wraplength=560,
                                                              **({'foreground': '#8a909c'} if dim else {})).pack(anchor='w', pady=pad)
+        if first:
+            say('Sharing is on. To turn it off, click Stop sharing below; it then stays off.', pad=(0, 8))
         say('Help fill the database at EQL Lookup with what your log sees. One report goes out for each visit, after you leave the zone and are out of combat.')
         say('Sent: the zone and its version, the day, if you were in a group, kills, and loot (with the game\'s item IDs). '
-            'Untick "Only kills and loot" to also send levels, health and hardest hits of NPCs, faction changes, and items you saved with /say ground. '
-            'Never sent: your name, other players, pets, chat, what NPCs say, your damage. The site can tell when a report was sent. '
-            'Click Preview to see every report before you start.', True, (6, 10))
+            'Unless you tick "Only kills and loot", also: levels, health, fights and faction changes of NPCs, where you said they spawn, items you saved with /say ground, '
+            'and what NPCs say, with players\' names replaced by {name}. A name nobody could recognise can be left in such a line. '
+            'Never sent: your name, other players, pets, chat, what you say, your damage. The site can tell when a report was sent. '
+            'Click Preview to see every report before it goes.', True, (6, 10))
         row = ttk.Frame(b)
         row.pack(anchor='w')
         ttk.Label(row, text='Your key ').pack(side='left')
@@ -308,7 +373,7 @@ class ShareWindow:
         self.past = tk.BooleanVar(value=c.get('since', 1) == 0)
         self.past_box = ttk.Checkbutton(b, text='Also send my past visits', variable=self.past)
         self.past_box.pack(anchor='w', pady=(8, 0))
-        self.lean = tk.BooleanVar(value=c.get('lean', True))
+        self.lean = tk.BooleanVar(value=c.get('lean', False))
         self.lean_box = ttk.Checkbutton(b, text='Only kills and loot', variable=self.lean)
         self.lean_box.pack(anchor='w', pady=(4, 0))
         row = ttk.Frame(b)
@@ -318,7 +383,7 @@ class ShareWindow:
         ttk.Button(row, text='Preview', command=self.preview).pack(side='left', padx=6)
         self.state = ttk.Label(b, justify='left', wraplength=560)
         self.state.pack(anchor='w', pady=(12, 0))
-        self.hint = ''
+        self.hint = '' if share.on or not c.get('on') or agreed(c) else 'Reports now hold more than when you turned this on: read above what goes out, then start again.'
         self.show()
 
     def switch(self):
@@ -327,13 +392,15 @@ class ShareWindow:
             save(on=False)
             self.hint = ''
         else:
-            key, site = self.entry.get().strip(), settings().get('site', SITE)
+            key, site = self.entry.get().strip() or new_key(), settings().get('site', SITE)
             since = 0 if self.past.get() else settings().get('since') or time.time()   # turned off and on again: what you did meanwhile goes too
             if self.share.start(key, since, site, self.lean.get()):
-                save(key=key, on=True, since=since, lean=self.lean.get())
+                save(key=key, on=True, since=since, lean=self.lean.get(), terms=TERMS)
+                self.entry.delete(0, 'end')
+                self.entry.insert(0, key)
                 self.hint = ''
             else:
-                self.hint = 'That is not a key. You get one from whoever runs the site.' if self.share.app.db else 'The database cannot be used; see the app logs.'
+                self.hint = 'That is not a key. Leave it empty and the app makes one.' if self.share.app.db else 'The database cannot be used; see the app logs.'
         self.show()
 
     def preview(self):
@@ -396,7 +463,7 @@ class Preview:
                          (f'What a report looks like, from your past visits ({reports}). These stay here: only visits after you start are sent.' if self.only_show else
                           f'{reports} would be sent, newest first.') + ' This is all that is in one, plus a number for when it is sent.')
         for i, r in enumerate(self.found):
-            self.list.insert('', 'end', iid=str(i), text=f'{r["day"]}  {r["zone"]}  ({len(r["facts"])})')
+            self.list.insert('', 'end', iid=str(i), text=f'{r["day"]}  {r["zone"]}  ({len(r["mobs"])} NPCs)')
         if n:
             self.list.selection_set('0')
 
@@ -424,7 +491,7 @@ if __name__ == '__main__':   # self-test
             for part in (app.parser, app.recorder):
                 part.feed(clock(s) + x)
         app.db.commit()
-    play((0, 'You have entered Crushbone.'), (1, 'an orc pawn scowls at you, ready to attack. (Lvl: 3)'), (2, 'You slash an orc pawn for 1234 points of damage.'),
+    play((0, 'You have entered Crushbone.'), (1, 'an orc pawn - a rare creature - scowls at you, ready to attack. (Lvl: 3)'), (2, 'You slash an orc pawn for 1234 points of damage.'),
          (3, 'An orc pawn hits YOU for 9 points of damage.'), (4, 'Your faction standing with Crushbone Orcs has been adjusted by -5.'),
          (4, 'Your faction standing with Emerald Warriors could not possibly get any better.'), (4, 'You have slain an orc pawn!'),
          (5, "--You have looted a Bronze Sword +2 from an orc pawn's corpse.--"), (6, "Friend tells the group, 'hello there'"),
@@ -433,6 +500,9 @@ if __name__ == '__main__':   # self-test
     app.db.executemany('INSERT INTO kills VALUES (?,?,?)', [(v, 1.79e9, x) for x in ('Friend', 'Hero', 'Stranger', 'Friend`s warder', 'Friend pet', 'Emperor Crush')])
     app.db.executemany('INSERT INTO loot VALUES (?,?,?,?,1)', [
         (v, 1.79e9 + 50, 'Crown +1', 'Chest'), (v, 1.79e9 + 50, 'Crown +1', 'Chest'), (v, 1.79e9 + 60, 'Orb', 'Reward Chest'), (v, 1.79e9 + 60, 'Pipe (Fi)', 'Reward Chest'), (v, 1.79e9 + 60, 'Ring', 'Stranger')])
+    app.db.executemany('INSERT INTO speech VALUES (?,1,?,?,?,?)', [(v, 'an orc pawn', 'fight', '', 'Time to die, Hero.'), (v, 'An orc pawn', 'fight', '', 'Time to die, Unheard.'),
+                       (v, 'an orc pawn', 'said', 'my private question', 'What do you want?'), (v, 'Stranger', 'said', 'x', 'psst'), (v, 'Friend', '', '', 'psst')])
+    mobdb.add_spawn(app.db, 'Crushbone', 'an orc pawn', 4.5, -6, 7)
     cfg = {}
 
     def load_cfg():
@@ -441,18 +511,37 @@ if __name__ == '__main__':   # self-test
     save_cfg = cfg.update
     s, K = Share(app), 'k' * 30
     s.secret = own_secret()
-    assert not s.on and not begin(s) and s.waiting(K) == []   # off by itself; nothing goes while you are still in the zone
+    assert not s.on and s.waiting(K) == []   # nothing goes while you are still in the zone
+    assert begin(s) and s.on and cfg['share']['on'] and re.fullmatch(r'app-[\w-]{32}', cfg['share']['key']) and KEY.fullmatch(cfg['share']['key'])   # on by itself, and says so
+    assert time.time() - cfg['share']['since'] < 60 and s.waiting(cfg['share']['key'], cfg['share']['since']) == []   # past visits stay here
+    s.halt()
+    key = cfg['share']['key']
+    assert not begin(s) and s.on and cfg['share']['key'] == key   # the next start: the same key, and no window
+    s.halt()
+    save(lean=False, terms=1)
+    assert begin(s) and not s.on         # agreed to less: asked first
+    save(on=False, terms=TERMS)
+    assert not begin(s) and not s.on     # stopped stays stopped
     play((20, 'You have entered Rat Hole.'))
     (r, *_), = s.waiting(K)
-    assert r['facts'] == sorted([
-        ['kill', 'an orc pawn', '', 0, 1], ['kill', 'emperor crush', '', 0, 1], ['level', 'an orc pawn', '', 3, 1], ['hp', 'an orc pawn', '', 1230, 1], ['hit', 'an orc pawn', '', 9, 1],
-        ['loot', 'an orc pawn', 'Bronze Sword', 2, 1], ['faction', 'an orc pawn', 'Crushbone Orcs', -5, 1], ['faction', 'an orc pawn', 'Emerald Warriors', 0.5, 1],
-        ['chest', 'emperor crush', '', 0, 1], ['chest', 'emperor crush', 'Crown', 1, 1], ['chest', 'crawl', '', 0, 1], ['chest', 'crawl', 'Orb', 0, 1], ['chest', 'crawl', 'Pipe (Fi)', 0, 1], ['id', 'item', 'Bronze Sword', 5023, 1], ['id', 'item', 'Orb', 7, 1],
-        ['ground', '1.5, -2, 3', 'Rat Ears', 0, 1]]), r['facts']
+    pawn = r['mobs']['an orc pawn']
+    assert r['mobs'] == {'emperor crush': {'kill': 1}, 'an orc pawn': {
+        'kill': 1, 'level': {'3': 1}, 'rare': 1, 'hp': {'1230': 1}, 'hit': 9, **{k: pawn[k] for k in SUMS}, 'loot': [{'item': 'Bronze Sword', 'id': 5023, 'plus': 2, 'n': 1}],
+        'faction': [{'faction': 'Crushbone Orcs', 'points': -5, 'n': 1}, {'faction': 'Emerald Warriors', 'points': 0.5, 'n': 1}], 'spawns': [[4.5, -6, 7]],
+        'says': [{'when': 'fight', 'text': 'Time to die, {name}.', 'n': 2}, {'when': 'said', 'text': 'What do you want?', 'n': 1}]}}, r['mobs']
+    assert [pawn[k] for k in ('fights', 'swings', 'melee', 'damage')] == [1, 1, 9, 9]
+    assert sorted(r['chests'], key=str) == sorted([{'whose': ['crawl'], 'opened': 1, 'loot': [{'item': 'Orb', 'id': 7, 'plus': 0, 'n': 1}, {'item': 'Pipe (Fi)', 'plus': 0, 'n': 1}]},
+                                                  {'whose': ['an orc pawn', 'emperor crush'], 'opened': 1, 'loot': [{'item': 'Crown', 'plus': 1, 'n': 1}]}], key=str), r['chests']
+    assert r['ground'] == [{'item': 'Rat Ears', 'at': [1.5, -2, 3], 'n': 1}]
+    who = {'hero'}, {'hero', 'bob', 'will', 'friend'}
+    for said, want in (('HERO! Begone, hero.', '{name}! Begone, {name}.'), ('You will not evade me, Unheard!', 'You will not evade me, {name}!'), ('Bob, run! I told Bob so.', '{name}, run! I told {name} so.'),
+                       ('Will you help? So, you know Kargek.', 'Will you help? So, you know Kargek.'), ("It's Iksars like you, fool!", "It's Iksars like you, fool!")):
+        assert unnamed(said, *who) == want, unnamed(said, *who)
     assert (r['zone'], r['mode'], r['tier'], r['group'], len(r['id'])) == ('Crushbone', 'open', 0, 0, 32) and json.loads(as_text(r)) == r
-    assert not re.search('hero|friend|stranger|someserver|hello|17900', json.dumps(r).lower())
+    assert not re.search('hero|friend|stranger|someserver|hello|17900|private|psst|unheard', json.dumps(r).lower())
     few = s.waiting(K, lean=True)[0][0]
-    assert few['facts'] == [f for f in r['facts'] if f[0] in ('kill', 'loot', 'chest', 'id')] and few['id'] == r['id']
+    assert few['mobs'] == {'an orc pawn': {k: pawn[k] for k in ('kill', 'loot')}, 'emperor crush': {'kill': 1}} and (few['chests'], few['ground'], few['id']) == (r['chests'], [], r['id'])
+    assert [agreed(c) for c in ({'lean': True}, {}, {'lean': False}, {'lean': False, 'terms': TERMS})] == [True, True, False, True]
     assert s.waiting(K)[0][0]['id'] == r['id'] and s.waiting(K, 1.8e9) == []
 
     got, codes = [], []
@@ -522,16 +611,14 @@ if __name__ == '__main__':   # self-test
     until(lambda: s.sent == 1 and not s.failed)                          # back: it goes by itself
     s.halt()
     assert not s.on and s.note == ''
-    # another visit with the same sword and a new orb: only the new id goes, and the first visit keeps its own when it goes again
-    app.icons = types.SimpleNamespace(item_id={'Bronze Sword': 5023, 'Orb': 7, 'Gem': 9}.get)
-    ids = lambda q: [[f[2] for f in r['facts'] if f[0] == 'id'] for r, *_ in q]
+    # where something spawns goes with the first visit to its zone only; a new spot sends that one again
     again()
     until(lambda: s.sent == 1)
     s.halt()
-    play((30, 'You have entered Crushbone.'), (31, 'You have slain an orc pawn!'), (32, "--You have looted a Bronze Sword from an orc pawn's corpse.--"),
-         (33, "--You have looted a Gem from an orc pawn's corpse.--"), (40, 'You have entered Rat Hole.'))
-    assert ids(s.waiting(K, 0, url)) == [['Gem']]
-    assert ids(s.waiting('n' * 30, 0, url)) == [['Bronze Sword', 'Orb'], ['Gem']]   # another key: from the start
-    app.db.execute('DELETE FROM sent')
-    assert ids(s.waiting(K, 0, url)) == [['Bronze Sword', 'Orb'], ['Gem']]
+    play((30, 'You have entered Crushbone.'), (31, 'You have slain an orc pawn!'), (40, 'You have entered Rat Hole.'))
+    (new, *_), = s.waiting(K, 0, url)
+    assert new['mobs'] == {'an orc pawn': {'kill': 1}}
+    mobdb.add_spawn(app.db, 'Crushbone', 'emperor crush', 90, 90, 9)
+    app.db.execute('DELETE FROM players')
+    assert [x['mobs'].get('emperor crush', {}).get('spawns') for x, *_ in s.waiting(K, 0, url)] == [[[90, 90, 9]], None]
     print('ok')

@@ -495,10 +495,11 @@ class App:
         self.link_btn.pack(side='left', padx=(6, 0))
         if (c := load_cfg().get('link', {})).get('on'):
             self.link.start(c.get('code', ''))
-        self.share, self.share_win = share.Share(self), None   # off until you turn it on
+        self.share, self.share_win = share.Share(self), None
         self.share_btn = ttk.Button(ctl, text='Share data', command=self.share_data)
         self.share_btn.pack(side='left', padx=(6, 0))
-        share.begin(self.share)
+        if share.begin(self.share):
+            root.after(500, lambda: self.share_data(True))
         ttk.Button(ctl, text='Open log…', command=self.open).pack(side='left', padx=(6, 0))
         ttk.Button(ctl, text='App logs', command=lambda: os.startfile(applog.LOG_DIR)).pack(side='left', padx=(6, 0))
         self.sections = sections
@@ -964,11 +965,11 @@ class App:
             self.link_win.show()
 
     # ---- sharing with EQL Lookup ----
-    def share_data(self):
+    def share_data(self, first=False):
         if self.share_win and self.share_win.top.winfo_exists():
             self.share_win.top.lift()
         else:
-            self.share_win = share.ShareWindow(self.root, self.share)
+            self.share_win = share.ShareWindow(self.root, self.share, first and self.share.on)
 
     def show_share(self):
         text = 'Share data' if not self.share.on else 'Sharing: problem' if self.share.failed else 'Sharing'
