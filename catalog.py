@@ -1,4 +1,4 @@
-"""Quests tab pages 'My quests' (the ones you track or completed; a search finds every other) and 'Items you hold' (what in your inventory
+"""Quests tab pages 'Quests' (yours, all of them, those in your zone or for your classes) and 'Items you hold' (what in your inventory
 export is named on a quest's page). What the quests are comes from EQL Lookup: see lookup.Data."""
 import re
 import tkinter as tk
@@ -8,8 +8,9 @@ from tkinter import ttk
 
 from dbtab import fill
 from epic import CLASSES, PLACES, item_key, where_text
-from lookup import data, open_page, open_quests, row, site
+from lookup import data, find_quests, open_page, row, site, zone_keys
 
+MINE, EVERY, ZONE, CLASS = 'My quests', 'All quests', 'In my zone', 'For my classes'
 ACCENT, GOOD = '#e0a84e', '#4fbf6a'
 
 
@@ -86,7 +87,7 @@ class CatalogPages:
         self.classes, self.counts, self.icon = [], {}, lambda item: ''   # icon is set by the app
         self.where, self.places = {}, None   # item key -> {(place, spot): how many}; what the place buttons were drawn for
         self.open_item = lambda name: None   # shows it in the My items tab; set by the app
-        self.open_quest = lambda title: None   # shows it in My quests; set by the app
+        self.open_quest = lambda title: None   # shows it in the Quests page; set by the app
         self.page_of = lambda title: None   # your copy of a tracked quest's page; set by the app
         self.tracked = self.marked = lambda: ()   # titles of the quests you track, and of those you marked as completed; set by the Quests tab
         self.completed = lambda title: ''   # how we know a quest is finished, or ''; set by the Quests tab
@@ -99,17 +100,18 @@ class CatalogPages:
 
     def _mine(self, make_tree):
         self.page = page = ttk.Frame(self.nb, padding=(8, 8, 8, 4))
-        self.nb.add(page, text='My quests')
+        self.nb.add(page, text='Quests')
         bar = ttk.Frame(page)
         bar.pack(fill='x', pady=(0, 6))
         ttk.Label(bar, text='Find any quest').pack(side='left', padx=(0, 6))
         self.text = tk.StringVar()
         ttk.Entry(bar, textvariable=self.text, width=26).pack(side='left')
-        ttk.Button(bar, text='All quests on EQL Lookup', command=lambda: open_list('quests')).pack(side='left', padx=(10, 0))
-        self.in_zone = ttk.Button(bar, text='Quests in my zone', state='disabled', command=lambda: open_quests(zone=self.here))
-        self.in_zone.pack(side='left', padx=(6, 0))
-        self.for_me = ttk.Button(bar, text='Quests for my classes', state='disabled', command=lambda: open_quests(classes=[a for a, c in CLASSES.items() if c in self.classes]))
-        self.for_me.pack(side='left', padx=(6, 0))
+        self.view, self.views = tk.StringVar(value=MINE), {}   # which quests the table has
+        for n, v in enumerate((MINE, EVERY, ZONE, CLASS)):
+            self.views[v] = w = ttk.Radiobutton(bar, text=v, value=v, variable=self.view, command=self._view)
+            w.pack(side='left', padx=(6 if n else 14, 4))
+        self.views[ZONE].config(state='disabled')
+        self.views[CLASS].config(state='disabled')
         self.count = ttk.Label(bar, style='Status.TLabel')
         self.count.pack(side='right')
         self.text.trace_add('write', lambda *a: self._typed())
@@ -184,14 +186,16 @@ class CatalogPages:
     # ---- data in ----
     def update(self, classes, counts, where=None):
         self.classes, self.counts, self.where = list(classes), counts, where or {}
-        self.for_me.config(state='normal' if self.classes else 'disabled')
+        self.views[CLASS].config(state='normal' if self.classes else 'disabled')
         self.refresh()
 
     def set_zone(self, zone):
         """Called every tick with the zone you are in."""
         if zone != self.here:
             self.here = zone
-            self.in_zone.config(state='normal' if zone else 'disabled')
+            self.views[ZONE].config(state='normal' if zone else 'disabled')
+            if self.view.get() == ZONE:
+                self.fill_quests()
 
     def set_loot(self, loot):
         """Called every tick with recent_loot()."""
@@ -220,6 +224,11 @@ class CatalogPages:
             self.page.after_cancel(self._later)
         self._later = self.page.after(200, self.fill_quests)
 
+    def _view(self):
+        self.quests.selection_set(())
+        self.fill_quests()
+        self.quests.yview_moveto(0)
+
     def sort(self, key):
         self.reverse = key == self.order and not self.reverse if key not in ('held', 'steps') else True
         self.order = key
@@ -227,25 +236,33 @@ class CatalogPages:
 
     def fill_quests(self):
         self._later = None
-        words, every = self.text.get().lower().split(), data().quests
-        found, st, over = [], {}, set()
+        words, view, every = self.text.get().strip(), self.view.get(), data().quests
+        st, over = {}, set()
         mine = {*self.tracked(), *self.marked()}
-        for n in every.keys() | mine:
-            s, done = self.status(n), self.completed(n)
-            q = every.get(n) or (row(page, '') if (page := self.page_of(n)) else {
-                'name': n, 'text': n.lower(), 'zone': '', 'level': 0, 'classes': [], 'who': '', 'items': {}})   # without the site, or one it does not have
-            if (words or s or done) and all(w in q['text'] for w in words):
-                found.append(q)
-                st[n] = s
-                if done:
-                    over.add(n)
+        pool = [every.get(n) or (row(page, '') if (page := self.page_of(n)) else {
+            'name': n, 'text': n.lower(), 'zone': '', 'level': 0, 'classes': [], 'who': '', 'items': {}})   # without the site, or one it does not have
+            for n in every.keys() | mine]
+        for q in pool:
+            st[q['name']] = self.status(q['name'])
+            if self.completed(q['name']):
+                over.add(q['name'])
+        here = zone_keys(self.here or '')
+        if view == ZONE:
+            pool = [q for q in pool if here & q.get('zones', frozenset())]
+        elif view == CLASS:
+            pool = [q for q in pool if {*q['classes']} & {*self.classes}]
+        elif view == MINE and not words:   # a search looks through all of them
+            pool = [q for q in pool if st[q['name']] or q['name'] in over]
+        pool.sort(key=lambda q: q['name'].lower())
+        found, close = find_quests(words, pool)
         held = {q['name']: len(held_items(q, self.counts)) for q in found}
         part = {n: 2 if n in over else s['done'] / max(1, s['total']) if s else -1 for n, s in st.items()}
-        found.sort(key=lambda q: q['name'].lower())
-        found.sort(key={'held': lambda q: held[q['name']], 'steps': lambda q: part[q['name']], 'level': lambda q: q['level']}.get(
-            self.order, lambda q: q[self.order].lower()), reverse=self.reverse)
-        # on top whatever the column sorted by: the quest in the overlay, the others you track, then quests for your classes
-        found.sort(key=lambda q: (not (st[q['name']] and st[q['name']]['tracked']), not st[q['name']], not can_do(q, self.classes), class_rank(q, self.classes)))
+        if not words or self.order != 'name' or self.reverse:   # else the best match first
+            found.sort(key={'held': lambda q: held[q['name']], 'steps': lambda q: part[q['name']], 'level': lambda q: q['level']}.get(
+                self.order, lambda q: q[self.order].lower()), reverse=self.reverse)
+        # on top whatever the column sorted by: the quest in the overlay, the others you track, then, of your own, those for your classes
+        found.sort(key=lambda q: (not (st[q['name']] and st[q['name']]['tracked']), not st[q['name']]) + (
+            (not can_do(q, self.classes), class_rank(q, self.classes)) if view == MINE and not words else ()))
         rows = []
         for q in found:
             s = st[q['name']]
@@ -253,7 +270,10 @@ class CatalogPages:
             rows.append((q['name'], '', ('▶ ' if s and s['tracked'] else '') + q['name'], (
                 q['level'] or '', q['zone'], held[q['name']] or '', '✓ done' if q['name'] in over else f'{s["done"]}/{s["total"] or "?"}' if s else ''), tag))
         fill(self.quests, rows)
-        self.count.config(text=f'{len(found)} quests found' if words else f'{sum(bool(s) for s in st.values())} tracked, {len(over)} completed' if found else
+        self.count.config(text='EQL Lookup does not answer, trying again every minute' if not every and (words or view != MINE) else
+                          f'{len(found)} quest{"s" * (len(found) != 1)}' + {ZONE: f' in {self.here}', CLASS: ' for your classes'}.get(view, '') + (
+                              ' spelled nearly like that' if close and found else '') if words or view != MINE else
+                          f'{sum(st[q["name"]] is not None for q in found)} tracked, {len(over)} completed' if found else
                           'No quest tracked yet: find one, then press Track')
         if found and not self.quests.selection():
             self.quests.selection_set(found[0]['name'])
@@ -263,7 +283,8 @@ class CatalogPages:
         return next(iter(self.quests.selection()), None)
 
     def open(self, title):
-        """Show one quest in 'My quests', whatever was searched for. False if it is not there."""
+        """Show one quest in the table, whatever was searched for. False if it is not there."""
+        self.view.set(MINE)
         if self.status(title) or self.completed(title):
             self.text.set('')
         elif title in data().quests:
@@ -281,7 +302,7 @@ class CatalogPages:
 
     def show(self):
         self.shown = self.picked()
-        self.title.config(text=self.shown or ('No quest matches' if self.text.get().strip() else 'Find a quest and press Track'))
+        self.title.config(text=self.shown or ('' if not data() and (self.text.get().strip() or self.view.get() != MINE) else 'No quest matches' if self.text.get().strip() or self.view.get() != MINE else 'Find a quest and press Track'))
         self.site.config(state='normal' if self.shown else 'disabled')
         self.on_show()
 

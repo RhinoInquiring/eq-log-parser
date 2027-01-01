@@ -13,7 +13,7 @@ import urllib.request
 import webbrowser
 from collections import defaultdict
 from functools import lru_cache
-from urllib.parse import quote, quote_plus, urlencode
+from urllib.parse import quote, quote_plus
 
 from applog import log
 from epic import CLASSES, item_key, zone_key
@@ -132,9 +132,12 @@ class Data:
             self.npcs[at] = name, zones[zone] if zone >= 0 else '', level
         self.npc_names = {plain(n) for n, *_ in self.npcs.values()}
         self.factions = {own[0] if own else slug(name): name for name, _, _, _, _, *own in index['factions']}
-        for name, _, level, _, cls, *own in index['quests']:
+        sends = index.get('sends', {})
+        for n, (name, zone, level, _, cls, *own) in enumerate(index['quests']):
             if q := quests['quests'].get(own[0] if own else slug(name)):
-                self._quest(row(q, own[0] if own else slug(name), [index['classes'][c][1] for c in cls], level))
+                q = row(q, own[0] if own else slug(name), [index['classes'][c][1] for c in cls], level)
+                q['zones'] = frozenset().union(*(zone_keys(zones[z]) for z in {zone, *sends.get(str(n), ())} if z >= 0))   # starts there or sends you there, as the site's list has it
+                self._quest(q)
         for item, _, zone, cls, how, found in quests['epics']:
             self.epics.append({'item': item, 'key': item_key(item), 'zone': zone, 'zkey': zone_key(zone), 'classes': cls, 'how': how, 'ways': [
                 (f'{who} · {at}' + (f' ({note})' if note else ''), f'/way {a}, {b}') for who, at, *p in found if p for a, b, note in [p]]})
@@ -176,6 +179,43 @@ class Data:
 
     def __bool__(self):
         return self.index is not None
+
+
+def typos(a, b):
+    """How many letters are wrong, missing, too many or swapped with the next: typos() of the site's search.js."""
+    before, last = [], list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        line = [i]
+        for j, y in enumerate(b, 1):
+            line.append(min(last[j] + 1, line[j - 1] + 1, last[j - 1] + (x != y)))
+            if i > 1 and j > 1 and x == b[j - 2] and a[i - 2] == y:
+                line[j] = min(line[j], before[j - 2] + 1)
+        before, last = last, line
+    return last[-1]
+
+
+def find_quests(text, pool):
+    """(quests found, best first; spelled nearly like it?), as the site's search.js does it, but also by reward and item. Without text all of them."""
+    bare = lambda s: re.sub("['`’]", '', s.lower())
+    words = bare(text).split()
+    if not words:
+        return list(pool), False
+    every, name = ' '.join(words), lambda q: bare(q['name'])
+    score = lambda q: 0 if name(q) == every else 1 if name(q).startswith(every) else 2 if all(w in name(q) for w in words) else 3
+    texts = [(q, bare(q['text'])) for q in pool]
+    if found := [q for q, t in texts if all(w in t for w in words)]:
+        return sorted(found, key=score), False
+    split = [(q, t, set(re.split('[^a-z0-9]+', t))) for q, t in texts]
+    known, near = set().union(*(k for _, _, k in split)), []
+    for w in words:   # the words nearest to it, and how far off they are
+        may = 0 if len(w) < 4 else 1 if len(w) < 8 else 2
+        off = {k: n for k in known if k != w and abs(len(k) - len(w)) <= may and (n := typos(w, k)) <= may}
+        near.append((w, least := min(off.values(), default=0), {k for k, n in off.items() if n == least}))
+    out = []
+    for q, t, k in split:
+        if all(w in t or like & k for w, _, like in near):
+            out.append((sum(0 if w in t else least for w, least, _ in near), q))
+    return [q for _, q in sorted(out, key=lambda x: x[0])], True
 
 
 def text(line):
@@ -230,8 +270,8 @@ def keep_loading(stop=threading.Event()):
 
 # ---- its pages in the browser ----
 def pages(index):
-    """{(kind, plain name): [(address, zone)], 'zones': [(name, slug)]} from the site's index.json."""
-    out = {'zones': [(z[0], z[1]) for z in index['zones']]}
+    """{(kind, plain name): [(address, zone)]} from the site's index.json."""
+    out = {}
     for kind, (rows, at) in KINDS.items():
         for r in index[rows]:
             zone = index['zones'][r[1]][0] if kind == 'npc' and r[1] >= 0 else ''
@@ -266,23 +306,8 @@ def address(found, site, kind, name, zone='', plus=None):
     return site + hits[0][0] + (f'?plus={rank}{"&amp=0" if rank == 11 and not amp else ""}' if rank else '')
 
 
-def quests_address(found, site, zone='', classes=()):
-    """The site's list of quests that start in a zone or send you there, or that name one of these classes ('PAL')."""
-    ask = {}
-    if zone:
-        here = zone_keys(zone)
-        ask = {'zone': at, 'there': 'any'} if (at := next((s for n, s in (found or {}).get('zones', ()) if zone_keys(n) & here), None)) else {'q': zone}
-    if classes:
-        ask['class'] = ','.join(classes)
-    return f'{site}/quests' + (f'?{urlencode(ask, safe=",")}' if ask else '')
-
-
 def open_page(kind, name, zone='', plus=None):
     _open(address, kind, name, zone, plus)
-
-
-def open_quests(zone='', classes=()):
-    _open(quests_address, zone, classes)
 
 
 def _open(where, *what):
@@ -321,8 +346,6 @@ if __name__ == '__main__':
     assert at('npc', "Innoruuk's Chosen", 'Halas') == 'S/npc/innoruuks-chosen' and at('quest', "Crusader's Tests") == 'S/quest/crusaders-tests'
     assert at('faction', 'Anti-Mage') == 'S/faction/anti-mage' and at('item', 'Spell: Gate') == 'https://eqlwiki.com/Gate'
     assert at('npc', 'a gnoll') == 'https://eqlwiki.com/A_gnoll' and address(None, 'S', 'quest', 'Slave Keys') == 'S/quests?q=Slave+Keys'
-    assert quests_address(found, 'S', 'Halas - Solo 2 (Adaptive)') == 'S/quests?zone=halas&there=any' and quests_address(None, 'S', 'Halas') == 'S/quests?q=Halas'
-    assert quests_address(found, 'S', classes=['PAL', 'MNK']) == 'S/quests?class=PAL,MNK' and quests_address(found, 'S') == 'S/quests'
     assert zone_keys('Kelethin') == zone_keys('The Greater Faydark') and zone_keys('West Karana') == zone_keys('The Western Plains of Karana')
     assert zone_keys('Halas, The Feerrott') == {'halas', 'feerrott'} and zone_keys('Kaladim') > zone_keys('South Kaladim')
     assert text("Give '''[[Ella|/npc/ella-x]]''' the note at {{loc|1, -2, 3}}.") == 'Give Ella the note at (1, -2, 3).'
@@ -333,6 +356,11 @@ if __name__ == '__main__':
     g = d.names['ghoulbane']
     assert d and g['slots'] == ['PRIMARY'] and g['classes'] == ['PAL'] and g['stats']['DAMAGE'] == 15 and d.icons['ghoulbane'] and 'upper guk' in g['text']
     assert d.by_key['bone chips'][0]['name'] == 'Bone Chips' and [i['name'] for i in d.by_key["bone chips (golin's)"]] == ["Bone Chips (Golin's)"]
+    names = lambda s, pool=None: [q['name'] for q in find_quests(s, d.quests.values() if pool is None else pool)[0]]
+    assert names('slave keys') == ['Slave Keys'] and names('crusaders TESTS') == ["Crusader's Tests"] and names('trumpy')[0] == 'Honey Mead for Trumpy'
+    assert find_quests('slvae kesy', d.quests.values()) == ([d.quests['Slave Keys']], True) and names('zzzzzz') == [] and len(names('')) == len(d.quests)
+    assert typos('slvae', 'slave') == 1 and typos('abc', '') == 3 and names('epic')[0].endswith('Epic Quest')
+    assert zone_keys('Burning Woods') <= d.quests['Druid Epic Quest']['zones']
     q = d.quests['Druid Epic Quest']
     assert q['classes'] == ['Druid'] == row(q['page'], 'x')['classes'] and ('Burning Woods', 'Telin Darkforest') == (q['zone'], q['giver'])
     assert any(r['item'] == 'Fleshbound Tome' and r['classes'] == ['Druid'] for r in d.epics) and any(c.startswith('/way ') for r in d.epics for _, c in r['ways'])

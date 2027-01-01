@@ -182,12 +182,13 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   - **Open on EQL Lookup** opens its page at the + of the slider.
   - Double-click an item in the NPC or Quests tab to open it here; one that is not yours opens on EQL Lookup.
 - **Database > Quests tab + quest tracker**: every quest of [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev); the ones you track become checklists.
-  - **My quests** lists the quests you track and the ones you completed. **Find any quest** searches all of them by name, zone, NPC or item; pick one to see its steps,
+  - Pick what the table lists: **My quests** (tracked and completed), **All quests**, **In my zone** (they start there or send you there; it follows you
+    when you zone) or **For my classes**. These are the same quests the site's own filters give.
+  - **Find any quest** searches by name, zone, NPC, reward or item, also when a word is misspelled. In My quests it searches all quests, else the list you picked.
+  - Pick a quest to see its steps,
     then press **Track**. You can track several. Click a step to tick it off; progress is saved per character. For the Plane of Sky tests you
     pick which one you're doing. Class epics have an **Epic items** page too.
   - Your PC keeps a copy of each quest you track, so those work without the site. When the site's page gets better, the copy does too, and ticks stay with their steps.
-  - **Quests in my zone** and **Quests for my classes** open the site's quest list for where you are now (quests that start there or
-    send you there), or with the quests that name one of your classes.
   - Steps that tell you to say something have a button that copies the `/say ...`, to paste in the game's chat.
   - **Show in overlay** picks the one the quest tracker overlay shows, either its current and next step or the full walkthrough. It stays on top of the list.
   - Coming from v0.11 or older: quests you finished stay completed; those you had ticked some steps of by hand are tracked from their first step, as the site's steps are others.

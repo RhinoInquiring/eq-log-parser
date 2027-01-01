@@ -653,7 +653,7 @@ class QuestTab:
         self.want = 0         # page of the right side last clicked: kept from quest to quest where there is one
         self.seen, self.came, self._asking = {}, queue.Queue(), set()   # title -> its page this run, None = the site has none, '' = no answer; on their way
         self.frame = f = ttk.Frame(parent_nb)
-        self.nb = ttk.Notebook(f)   # My quests | Items you hold
+        self.nb = ttk.Notebook(f)   # Quests | Items you hold
         self.nb.pack(fill='both', expand=True)
         self.catalog = c = catalog.CatalogPages(self.nb, make_tree, self.status, self.show)
         c.complete, c.completed = self.mark_complete, self.completed
@@ -804,10 +804,10 @@ class QuestTab:
         self.done_btn.config(state='normal' if title and how in ('', 'you') else 'disabled', text={
             '': 'Mark as completed', 'you': '✓ Completed  ·  undo', 'steps': '✓ Every step done', 'achievement': '✓ Completed (achievement)'}[how])
         mine = title in self.progress.tracked(self.char)
-        if title and not q and title not in self._asking and title not in self.seen:
-            self.ask(title)
+        if title and not q and title not in self._asking and title not in self.seen:   # not for every quest you scroll past
+            self.frame.after(200, lambda: title == self.catalog.picked() and title not in self.seen and self.ask(title))
         self.catalog.say('' if q or not title else 'EQL Lookup has no page for it.' if self.seen.get(title, '') is None else
-                         'Getting its steps from EQL Lookup…' if title in self._asking else 'EQL Lookup does not answer. Pick it again later; the quests you track are here without it.')
+                         'Getting its steps from EQL Lookup…' if title in self._asking or title not in self.seen else 'EQL Lookup does not answer. Pick it again later; the quests you track are here without it.')
         if title and self.seen.get(title) == '' and title not in self._asking:
             del self.seen[title]   # asked again when it is picked again
         if title and (q or mine):
