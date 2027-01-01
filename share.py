@@ -24,7 +24,7 @@ import mobdb
 from applog import log
 from link import QUIET, _NoRedirect
 from lookup import SITE
-from overlay import load_cfg, save_cfg
+from overlay import ACCENT, load_cfg, save_cfg
 
 KEY = re.compile(r'[\w-]{20,100}', re.A)
 PAUSE = 1                # seconds between two reports
@@ -370,9 +370,11 @@ class ShareWindow:
         self.entry.pack(side='left')
         c = settings()
         self.entry.insert(0, c.get('key', ''))
+        self.locked = ttk.Label(b, foreground=ACCENT)
+        self.locked.pack(anchor='w', pady=(10, 0))
         self.past = tk.BooleanVar(value=c.get('since', 1) == 0)
         self.past_box = ttk.Checkbutton(b, text='Also send my past visits', variable=self.past)
-        self.past_box.pack(anchor='w', pady=(8, 0))
+        self.past_box.pack(anchor='w', pady=(4, 0))
         self.lean = tk.BooleanVar(value=c.get('lean', False))
         self.lean_box = ttk.Checkbutton(b, text='Only kills and loot', variable=self.lean)
         self.lean_box.pack(anchor='w', pady=(4, 0))
@@ -414,6 +416,8 @@ class ShareWindow:
         """Also called every second by the app."""
         s = self.share
         self.go.config(text='Stop sharing' if s.on else 'Start sharing')
+        self.locked.config(text='To change the key or these two boxes, click Stop sharing first, then Start sharing again.' if s.on else
+                           'Set these before you click Start sharing:')
         for w in (self.entry, self.past_box, self.lean_box):
             w.config(state='disabled' if s.on else 'normal')
         left = '' if s.left is None else f'{s.sent} sent since the app started, {s.left} waiting.'
