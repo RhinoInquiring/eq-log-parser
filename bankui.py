@@ -13,6 +13,7 @@ from tkinter import ttk
 
 import one_bank
 from applog import log
+from helpdoc import open_help
 
 PROBLEMS = (ValueError, OSError, AssertionError)   # what one_bank raises when it leaves the old window in place
 
@@ -114,6 +115,7 @@ class BankWindow:
         row.pack(anchor='w', pady=(12, 0))
         ttk.Button(row, text='Apply', command=self.apply).pack(side='left')
         ttk.Button(row, text='Close', command=t.destroy).pack(side='left', padx=6)
+        ttk.Button(row, text='Help', command=lambda: open_help('tools.html#bank')).pack(side='left', padx=(0, 6))
         if not one_bank.newest(Path(app.game_dir)):
             cmd = ttk.Button(row, text='Copy /outputfile inventory')
             cmd.config(command=lambda: copy('/outputfile inventory', cmd))

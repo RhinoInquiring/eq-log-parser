@@ -7,6 +7,7 @@ from collections import deque
 from tkinter import ttk
 
 from applog import log
+from helpdoc import open_help
 from overlay import ACCENT, BG, DIM, FG, LINE_DIM, Overlay, clip, load_cfg, save_cfg
 
 try:
@@ -233,6 +234,7 @@ class AlertsWindow:
         ttk.Button(foot, text='Test', command=lambda: (self.banner.show('Test alert'), play('Notify'))).pack(
             side='left', padx=6)
         ttk.Button(foot, text='Close', command=self.close).pack(side='right')
+        ttk.Button(foot, text='Help', command=lambda: open_help('overlays.html#alerts')).pack(side='right', padx=6)
 
 
 if __name__ == '__main__':

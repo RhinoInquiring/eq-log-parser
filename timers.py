@@ -11,6 +11,7 @@ import tkinter as tk
 from tkinter import simpledialog
 
 import mobdb
+from helpdoc import open_help
 from overlay import (ACCENT, BG, BOLD, CARD, DIM, FG, FONT, HEAD, HEAD_BG, HEAL, HEAL_DIM, PAD, SMALL, Overlay, clip)
 
 MIN_GAP = 180         # s; kills closer together than this are two different spawns of one name
@@ -255,6 +256,7 @@ class TimerOverlay(Overlay):
             sub.add_command(label=f'{a:.0%}' + ('  ✓' if self.alpha == a else ''), command=lambda a=a: self._set(alpha=a))
         m.add_cascade(label='Opacity', menu=sub)
         m.add_command(label='Click-through (undo in main window)', command=lambda: self.set_click_through(True))
+        m.add_command(label='Help', command=lambda: open_help('overlays.html#timers'))
         m.add_command(label='Close respawn timers', command=self.close)
         m.tk_popup(e.x_root, e.y_root)
 

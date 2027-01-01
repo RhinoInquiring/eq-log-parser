@@ -6,6 +6,8 @@ import logging
 import tkinter as tk
 from tkinter import ttk
 
+from helpdoc import open_help
+
 log = logging.getLogger('eqparser.overlay')
 
 CFG = os.path.join(os.path.expanduser('~'), '.eq-log-parser.json')
@@ -235,6 +237,7 @@ class Overlay:
         m.add_separator()
         radio('Opacity', 'alpha', [(a, f'{a:.0%}') for a in (1.0, 0.85, 0.7, 0.55, 0.4)])
         m.add_command(label='Click-through (undo in main window)', command=lambda: self.set_click_through(True))
+        m.add_command(label='Help', command=lambda: open_help('overlays.html#dps'))
         m.add_command(label='Close overlay', command=self.close)
         m.tk_popup(e.x_root, e.y_root)
 
@@ -612,6 +615,7 @@ class CustomizeWindow:
         ttk.Separator(b).grid(row=r, column=0, columnspan=5, sticky='ew', pady=10)
         ttk.Label(b, text='Changes apply to the overlay right away. Across = cards in a row, Down = one line each.',
                   style='Status.TLabel').grid(row=r + 1, column=0, columnspan=5, sticky='w')
+        ttk.Button(b, text='Help', command=lambda: open_help('overlays.html#dps')).grid(row=r + 2, column=0, columnspan=2, sticky='w', pady=(10, 0))
         ttk.Button(b, text='Close', command=self.top.destroy).grid(row=r + 2, column=4, sticky='e', pady=(10, 0))
 
 
@@ -702,6 +706,7 @@ class EpicOverlay(Overlay):
         m.add_separator()
         radio('Opacity', 'alpha', [(a, f'{a:.0%}') for a in (1.0, 0.85, 0.7, 0.55, 0.4)])
         m.add_command(label='Click-through (undo in main window)', command=lambda: self.set_click_through(True))
+        m.add_command(label='Help', command=lambda: open_help('overlays.html#epic'))
         m.add_command(label='Close epic tracker', command=self.close)
         m.tk_popup(e.x_root, e.y_root)
 
@@ -906,6 +911,7 @@ class QuestOverlay(Overlay):
             sub.add_command(label=f'{a:.0%}' + ('  ✓' if self.alpha == a else ''), command=lambda a=a: self._set(alpha=a))
         m.add_cascade(label='Opacity', menu=sub)
         m.add_command(label='Click-through (undo in main window)', command=lambda: self.set_click_through(True))
+        m.add_command(label='Help', command=lambda: open_help('overlays.html#quest'))
         m.add_command(label='Close quest tracker', command=self.close)
         m.tk_popup(e.x_root, e.y_root)
 

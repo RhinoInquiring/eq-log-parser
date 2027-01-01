@@ -13,6 +13,7 @@ from itemtab import linked
 from lookup import data, lookup_url, open_page, plain, zone_keys
 from quests import COMMON
 from mobdb import RE_CON, RE_GROUND, RE_LOOKUP, clean
+from helpdoc import open_help
 from overlay import (ACCENT, BG, BOLD, CARD, DIM, FG, FONT, HEAD, HEAD_BG, HEAL, LINE_DIM, PAD, SMALL, Overlay, clip)
 
 QUIET = 600      # s before the same mob is shown again
@@ -368,6 +369,7 @@ class QuestAlert(Overlay):
             sub.add_command(label=s + ('  ✓' if s == self.sound else ''), command=lambda s=s: (self._set(sound=s), play(s)))
         m.add_cascade(label='Sound', menu=sub)
         m.add_command(label='Click-through (undo in main window)', command=lambda: self.set_click_through(True))
+        m.add_command(label='Help', command=lambda: open_help('overlays.html#questalerts'))
         m.add_command(label='Turn quest alerts off', command=self.close)
         m.tk_popup(e.x_root, e.y_root)
 

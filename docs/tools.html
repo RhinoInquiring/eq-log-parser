@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tools | EQ Log Parser help</title>
+<meta name="description" content="EQ Log Parser help: Tools.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="page">
+<nav aria-label="Help pages">
+<b><a href="./">EQ Log Parser</a></b>
+<a href="./">Start</a>
+<a href="combat.html">Combat</a>
+<a href="database.html">Database</a>
+<a href="player.html">Player</a>
+<a href="overlays.html">Overlays</a>
+<a href="tools.html" aria-current="page">Tools</a>
+<a href="data.html">What is collected</a>
+<a href="problems.html">Commands and problems</a>
+<hr>
+<a href="https://github.com/RhinoInquiring/eq-log-parser/releases/latest">Download</a>
+<a href="https://github.com/RhinoInquiring/eq-log-parser">GitHub</a>
+<a href="https://eql-lookup.eqllogparser.workers.dev">EQL Lookup</a>
+</nav>
+<main id="main">
+<h1>Tools</h1>
+<p class="lead">The other buttons at the top right of the app.</p>
+
+<h2 id="link">Link players</h2>
+<img src="img/win-link.png" width="451" height="286" alt="Link players window with a field for the room code">
+<p>Adds the damage of group members who are too far away for your log. Everybody needs the app. It is off until you use it.</p>
+<ol>
+<li>Click <b>Link players</b>, then <b>New room</b>. An invite is copied.</li>
+<li>Paste it into group chat. Everybody there who has the app is asked to join.</li>
+<li>In a raid, crawl or instance the app asks once if you are in the same run. <b>Sync</b> counts all their damage, <b>No</b> leaves it out.</li>
+</ol>
+<p>If the app missed the question, <b>Sync this run</b> in the same window does it too. <b>Stop</b> leaves the room. Until then the app joins it again at each start. Healing and damage taken still come from your own log. <a href="data.html#link">What is sent</a>.</p>
+
+<h2 id="share">Share data</h2>
+<img src="img/win-share.png" width="586" height="370" alt="Share with EQL Lookup window, sharing turned off">
+<p>Helps fill EQL Lookup with what your log sees of the game: kills, drops, health, factions. It is on from the first start, and a window tells you so.</p>
+<ul>
+<li><b>Stop sharing</b> turns it off, and it stays off.</li>
+<li><b>Preview</b> shows each waiting report word for word.</li>
+<li><b>Also send my past visits</b> and <b>Only kills and loot</b> are locked while sharing is on. Click <b>Stop sharing</b>, change them, then <b>Start sharing</b>.</li>
+</ul>
+<p><a href="data.html#share">Exactly what is in a report</a>.</p>
+
+<h2 id="bank">Big bank window</h2>
+<p>Shows all your bank bags in one window in the game, from <a href="https://github.com/RhinoInquiring/eq-legends-big-bank">EQ Legends Big Bank</a>.</p>
+<ol>
+<li>Type <code>/outputfile inventory</code> in the game: the window is built for the bags you have.</li>
+<li>In the app: <b>Bank → Install the big bank window…</b>. Tick your theme and click <b>Apply</b>.</li>
+<li>In the game, load the theme again with the command beside it, for example <code>/loadskin default 1</code>.</li>
+</ol>
+<ul>
+<li><b>Keep it fitted to my bags</b> refits it whenever you export your inventory, and puts it back when the game's launcher restores the original.</li>
+<li><b>Slot size</b> follows your resolution; you can pick 30 or 40 pixels.</li>
+<li>Untick a theme and click <b>Apply</b> to get its original window back.</li>
+</ul>
+
+<h2 id="updates">Updates</h2>
+<p>A gold bar tells you when there is a new version. <b>Download</b> gets the new exe: close the app, then open the new one. Your settings and database stay. <b>Later</b> and <b>Skip this version</b> put it away.</p>
+
+<h2 id="status">Status bar and App logs</h2>
+<p>The bar at the bottom shows your character, the log, your stance and invocation, and whether it is live. If something went wrong it counts errors in red. Click that, or <b>App logs</b>, for the folder with details.</p>
+</main>
+</div>
+</body>
+</html>

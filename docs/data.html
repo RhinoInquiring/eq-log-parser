@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What is collected | EQ Log Parser help</title>
+<meta name="description" content="What EQ Log Parser sends, to whom, when, and how to stop it.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="page">
+<nav aria-label="Help pages">
+<b><a href="./">EQ Log Parser</a></b>
+<a href="./">Start</a>
+<a href="combat.html">Combat</a>
+<a href="database.html">Database</a>
+<a href="player.html">Player</a>
+<a href="overlays.html">Overlays</a>
+<a href="tools.html">Tools</a>
+<a href="data.html" aria-current="page">What is collected</a>
+<a href="problems.html">Commands and problems</a>
+<hr>
+<a href="https://github.com/RhinoInquiring/eq-log-parser/releases/latest">Download</a>
+<a href="https://github.com/RhinoInquiring/eq-log-parser">GitHub</a>
+<a href="https://eql-lookup.eqllogparser.workers.dev">EQL Lookup</a>
+</nav>
+<main id="main">
+<h1>What is collected</h1>
+<p class="lead">What leaves your PC, when, and how to stop it. Everything else the app knows stays on your PC.</p>
+<div class="scroll"><table>
+<tr><th>What</th><th>To whom</th><th>When</th><th>Turn it off</th></tr>
+<tr><td><a href="#share">Reports about zones</a></td><td>EQL Lookup</td><td>After you leave a zone. On from the first start.</td><td><b>Share data → Stop sharing</b></td></tr>
+<tr><td><a href="#lookup">Questions about items, quests, factions and spells</a></td><td>EQL Lookup</td><td>At the start, and when you pick or read something</td><td>Not possible: it is where the app gets its data</td></tr>
+<tr><td><a href="#link">Your damage</a></td><td>The players in your room, through a relay</td><td>Only after you join a room</td><td><b>Link players → Stop</b></td></tr>
+<tr><td><a href="#update">Update check</a></td><td>GitHub</td><td>At the start and every 6 hours</td><td>A line in the settings file</td></tr>
+</table></div>
+<p>There are no ads, no accounts and no usage statistics. As with every website, each of these sees your internet address and the time.</p>
+
+<h2 id="share">Reports for EQL Lookup</h2>
+<p><a href="https://eql-lookup.eqllogparser.workers.dev">EQL Lookup</a> is a free, searchable database of the game. One report goes out for each visit to a zone, after you left it and have been out of combat for a minute. Only visits after your first start are sent, unless you tick <b>Also send my past visits</b>.</p>
+<h3>In a report</h3>
+<ul>
+<li>The zone, its version and difficulty, the day, and whether you were in a group (yes or no).</li>
+<li>For each NPC: how often it died, and its loot with the + of each item and the item's number in the game.</li>
+<li>Chests: which bosses they belonged to and what was in them.</li>
+<li>Which version of the report format it is, a number that says when it was sent, and an id. The id is made with a secret that stays on your PC, so nobody can work out your character from it.</li>
+</ul>
+<h3>Also, unless you tick "Only kills and loot"</h3>
+<ul>
+<li>NPC levels, whether <code>/con</code> calls them rare, and their health as worked out from your fights.</li>
+<li>Fights with each NPC: how many, how long, how often it swung, its damage and its hardest hit.</li>
+<li>Faction changes, from kills and hand-ins.</li>
+<li>What NPCs say, and what set it off: you said something, handed something in, attacked it, or it died. Names of players your log knows are replaced by <code>{name}</code>. If you handed something in, the items are named, if EQL Lookup knows them.</li>
+<li>Where you said a mob spawns, and items you saved with <code>/say ground</code> with their spot.</li>
+</ul>
+<h3>Never in a report</h3>
+<ul>
+<li>Your character's name or server, other players, pets.</li>
+<li>Chat and tells, and what you say to an NPC.</li>
+<li>Your own damage, skills, gear or inventory.</li>
+<li>Items and spells you read with the item reader.</li>
+</ul>
+<div class="note"><b>What can slip through:</b> if an NPC says the name of a player your log never showed as a player, that name can stay in the line. The site shows an NPC's line with an unknown name only after three different senders sent the same one. A one-word name that the site does not know as an NPC could be a player, so it is not sent at all.</div>
+<h3>See it yourself</h3>
+<img src="img/win-preview.png" width="900" height="560" alt="Preview window with one report, word for word">
+<p><b>Share data → Preview</b> shows every waiting report word for word. Nothing is sent from that window.</p>
+<h3>Your key</h3>
+<p>The app makes a random key at the first start and sends it along, so the same visit does not count twice. It holds nothing about you. The site keeps a fingerprint (SHA-256) of the key, not the key itself. Reports made with the same key can be told to come from the same copy of the app.</p>
+<h3>What happens to it</h3>
+<p>Reports go into a database of their own. They are checked there, added up with everybody's, and only the sums appear on the site. A report is stored with the time it came in and a code made from your key. The site's own code does not store your internet address; the site runs on Cloudflare, which handles the connection.</p>
+<h3>Stop</h3>
+<p>Click <b>Share data → Stop sharing</b>. Nothing more is sent, and it stays off after a restart. What was sent before stays in the sums.</p>
+
+<h2 id="lookup">Questions to EQL Lookup</h2>
+<p>The app keeps no game data of its own. At the start it fetches the site's lists. After that it asks for one page at a time: when you pick an item, quest or faction, read an item or spell window, or use <code>/say lookup</code>. Only the name of that item, quest, faction or spell is sent, nothing about you.</p>
+<p>What you type in the app's search boxes and the search overlay stays on your PC, unless you click "more on EQL Lookup".</p>
+<p>The item reader looks at the part of the screen inside its frame, only while the frame is open. The picture is read on your PC by Windows and is never sent.</p>
+
+<h2 id="link">Linked players</h2>
+<p>Off until you make or join a room. Then the app sends this every few seconds, encrypted with the room's code: your character's name, its pets' names, the zone, your damage and the mobs you fight. Everybody in the room can read it. The relay passes it on, keeps it in memory for about half a minute and stores nothing.</p>
+
+<h2 id="update">Update check</h2>
+<p>A plain question to GitHub: what is the newest version? To turn it off, close the app, open <code>%USERPROFILE%\.eq-log-parser.json</code> in Notepad and add <code>"update_check": false,</code> right after the first <code>{</code>.</p>
+
+<h2 id="browser">Links you click</h2>
+<p>Buttons such as <b>Open on…</b> open EQL Lookup, the EQ Legends wiki, Allakhazam or Lucy in your browser, with the name or number of what you clicked. Those sites have their own rules.</p>
+
+<h2 id="local">What stays on your PC</h2>
+<div class="scroll"><table>
+<tr><th>File</th><th>What is in it</th></tr>
+<tr><td><code>%USERPROFILE%\.eq-log-parser.db</code></td><td>Your kills, loot, factions, what NPCs said, spots you saved, items and spells you read, and the names of players your log showed, so that they can be left out of reports</td></tr>
+<tr><td><code>%USERPROFILE%\.eq-log-parser-quests.json</code></td><td>The quests you track and your ticks</td></tr>
+<tr><td><code>%USERPROFILE%\.eq-log-parser.json</code></td><td>Settings, your sharing key and your room code. Do not post this file.</td></tr>
+<tr><td><code>%LOCALAPPDATA%\EQ Log Parser\cache</code></td><td>Where reading your log stopped. Safe to delete.</td></tr>
+<tr><td><code>%LOCALAPPDATA%\EQ Log Parser\logs</code></td><td>The app's own log, and the last picture the item reader could not read. It can show what was in the frame, so look at it before you send it to anybody.</td></tr>
+</table></div>
+<p>To remove everything the app saved, close it and delete these files and the folder <code>%LOCALAPPDATA%\EQ Log Parser</code>. Your game's own logs are not touched.</p>
+</main>
+</div>
+</body>
+</html>

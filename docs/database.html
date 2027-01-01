@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Database | EQ Log Parser help</title>
+<meta name="description" content="EQ Log Parser help: Database.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="page">
+<nav aria-label="Help pages">
+<b><a href="./">EQ Log Parser</a></b>
+<a href="./">Start</a>
+<a href="combat.html">Combat</a>
+<a href="database.html" aria-current="page">Database</a>
+<a href="player.html">Player</a>
+<a href="overlays.html">Overlays</a>
+<a href="tools.html">Tools</a>
+<a href="data.html">What is collected</a>
+<a href="problems.html">Commands and problems</a>
+<hr>
+<a href="https://github.com/RhinoInquiring/eq-log-parser/releases/latest">Download</a>
+<a href="https://github.com/RhinoInquiring/eq-log-parser">GitHub</a>
+<a href="https://eql-lookup.eqllogparser.workers.dev">EQL Lookup</a>
+</nav>
+<main id="main">
+<h1>Database</h1>
+<p class="lead">What your own game showed you, kept on your PC even when the log is deleted, next to what <a href="https://eql-lookup.eqllogparser.workers.dev">EQL Lookup</a> knows.</p>
+
+<h2 id="npc">NPC</h2>
+<img src="img/db-npc.png" width="1400" height="820" alt="NPC tab: zones, the mobs of a zone, and one mob's health, damage and drops">
+<p>Every mob you killed and everything it dropped. It fills itself while you play.</p>
+<ol>
+<li>Pick a <b>zone</b> on the left.</li>
+<li>Use the buttons beside its name for one version: open world, instance, dungeon crawl or raid.</li>
+<li>Pick a <b>mob</b> to see its level, health, how hard it hits and what it dropped.</li>
+</ol>
+<h3>Its pages</h3>
+<ul>
+<li><b>Mobs &amp; items</b>: kills and drops per kill. Spawn points you saved have a <code>/way</code> to copy.</li>
+<li><b>Encounters</b>: bosses that share a chest, and what was in it.</li>
+<li><b>Visits</b>: every time you were there. Right-click one to correct it, for example a dungeon crawl you left early.</li>
+<li><b>What they say</b>: what NPCs said near you and what set it off. What you can answer is a button that copies the <code>/say</code>.</li>
+</ul>
+<p>Right-click a mob or item, then <b>Open on</b>, to open it on EQL Lookup, the EQ Legends wiki or Allakhazam.</p>
+<div class="note">The log never states a mob's <b>health</b>. The app adds up the damage it took until it died, so the number is too low when others hit it out of your sight. <b>Resists</b> under the drops show how often it resisted your spells.</div>
+
+<h2 id="quests">Quests</h2>
+<img src="img/db-quests.png" width="1400" height="820" alt="Quests tab with the steps of a tracked quest">
+<p>Every quest on EQL Lookup. The ones you track become checklists.</p>
+<ol>
+<li>Choose a list: <b>My quests</b>, <b>All quests</b>, <b>In my zone</b> or <b>For my classes</b>. Or type in <b>Find any quest</b>: a name, zone, NPC, reward or item, misspelled is fine.</li>
+<li>Pick a quest to read its steps.</li>
+<li>Press <b>Track</b>. You can track several at once.</li>
+<li>Click a step to tick it off. Steps that hand you an item you already hold tick themselves.</li>
+</ol>
+<ul>
+<li>A blue button in a step copies the <code>/say</code> or <code>/way</code> to paste into the game's chat.</li>
+<li><b>Show in overlay</b> puts this quest in the <a href="overlays.html#quest">quest tracker</a>.</li>
+<li><b>Mark as completed</b> stops alerts about it.</li>
+<li>Class epics also have a page <b>Epic items</b>: what you need, what you hold, and in orange what another epic needs too.</li>
+<li>A quest you track is saved on your PC, so it works without a connection.</li>
+</ul>
+<h3 id="held">Items you hold</h3>
+<p>What in your bags and bank some quest asks for, and which quests. <b>Just looted</b> lists the newest. It needs <code>/outputfile inventory</code>. "Hand in" means the quest wants it; "Mentioned" means its page only names it, so read the page before you give the item away.</p>
+
+<h2 id="items">My items</h2>
+<img src="img/db-items.png" width="1400" height="820" alt="My items tab: an item with its stats and the upgrade slider">
+<p>What you hold, looted, found on the ground or read with the <a href="overlays.html#reader">item reader</a>.</p>
+<ul>
+<li>Filter by slot, class and where you have it from. Click a column to sort.</li>
+<li>Drag the <b>slider</b> to see the stats at another +. They are worked out by a formula, unless you read that + in the game.</li>
+<li><b>Open on…</b> opens the item on the site you choose.</li>
+<li>The filter <b>New data</b> shows items you read whose numbers EQL Lookup has differently, or not at all.</li>
+<li><b>All items on EQL Lookup</b> opens the full item list in your browser.</li>
+</ul>
+
+<h2 id="spells">Spells read</h2>
+<p>The spells you read with the <a href="overlays.html#reader">item reader</a>: what the window said, and what EQL Lookup has otherwise. Open a row for all of it, double-click it for the spell's page.</p>
+<p>Numbers in brackets are at your rank. Mana, cast time and duration there include your own bonuses, so they are not compared.</p>
+</main>
+</div>
+</body>
+</html>

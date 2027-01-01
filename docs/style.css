@@ -1,0 +1,32 @@
+:root { --bg: #16181d; --panel: #1f222a; --line: #333845; --ink: #e4e6eb; --soft: #a3aab8; --gold: #e0a84e; --code: #2a2e38; color-scheme: dark; }
+@media (prefers-color-scheme: light) { :root { --bg: #fbfaf7; --panel: #fff; --line: #d9d5ca; --ink: #23252b; --soft: #5c6270; --gold: #8a5a0b; --code: #efebe1; color-scheme: light; } }
+* { box-sizing: border-box; }
+html { scroll-padding-top: 16px; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 "Segoe UI", system-ui, sans-serif; }
+a { color: var(--gold); }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: 8px; top: 8px; background: var(--panel); padding: 8px; }
+.page { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 40px; max-width: 1120px; margin: 0 auto; padding: 28px 24px 60px; }
+nav { position: sticky; top: 28px; align-self: start; }
+nav b { display: block; font-size: 19px; margin-bottom: 10px; }
+nav b a { color: var(--ink); text-decoration: none; }
+nav a { display: block; padding: 4px 0; text-decoration: none; }
+nav a:hover { text-decoration: underline; }
+nav a[aria-current] { color: var(--ink); font-weight: 600; }
+nav hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
+main { max-width: 800px; }
+h1 { font-size: 32px; line-height: 1.2; margin: 0 0 8px; }
+h2 { font-size: 23px; margin: 44px 0 8px; padding-top: 16px; border-top: 1px solid var(--line); }
+h3 { font-size: 17px; margin: 24px 0 4px; }
+.lead { color: var(--soft); font-size: 18px; margin: 0 0 20px; }
+img { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; margin: 10px 0; display: block; }
+code { background: var(--code); padding: 1px 6px; border-radius: 4px; font: 14px Consolas, monospace; overflow-wrap: anywhere; }
+li { margin: 4px 0; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; margin: 12px 0; }
+th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+th { color: var(--soft); font-weight: 600; }
+.note { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--gold); border-radius: 4px; padding: 10px 14px; margin: 16px 0; }
+.get { display: inline-block; background: var(--gold); color: var(--bg); font-weight: 600; text-decoration: none; padding: 9px 18px; border-radius: 5px; margin: 4px 10px 4px 0; }
+@media (max-width: 760px) { .page { grid-template-columns: minmax(0, 1fr); gap: 20px; } nav { position: static; } nav a { display: inline-block; margin-right: 14px; } nav hr { display: none; } }

@@ -39,9 +39,10 @@ import share
 import spellread
 import timers
 import update
+from helpdoc import TABS, open_help
 from overlay import CustomizeWindow, EpicOverlay, Overlay, QuestOverlay, load_cfg, save_cfg, short
 
-__version__ = '0.14.0.2'
+__version__ = '0.14.0.3'
 LOG_DIR = r'D:\EverQuest Legends\Logs'
 BREAK_COLS = ('Damage', 'DPS', '%', 'Hits', 'Max', 'Crit %', 'Avg', 'Proc %', 'Healing', 'Taken')
 BREAK_W = (85, 60, 45, 50, 65, 55, 60, 55, 75, 75)
@@ -472,6 +473,7 @@ class App:
         m.add_checkbutton(label='Alerts', variable=self.alerts_on, command=self.toggle_alerts)
         m.add_checkbutton(label='Item reader (saves the window of an item or spell)', variable=self.show_reader, command=self.toggle_reader)
         m.add_separator()
+        m.add_command(label='What each one does', command=lambda: open_help('overlays.html'))
         m.add_command(label='Customize alerts…', command=self.customize_alerts)
         m.add_command(label='Customize DPS meter…', command=self.customize)
         m.add_checkbutton(label='Click-through (clicks go to the game)', variable=self.click_through,
@@ -502,6 +504,7 @@ class App:
             root.after(500, lambda: self.share_data(True))
         ttk.Button(ctl, text='Open log…', command=self.open).pack(side='left', padx=(6, 0))
         ttk.Button(ctl, text='App logs', command=lambda: os.startfile(applog.LOG_DIR)).pack(side='left', padx=(6, 0))
+        ttk.Button(ctl, text='Help', command=self.help).pack(side='left', padx=(6, 0))
         self.sections = sections
         self.banner = None
         # strip across the top while a log is read; load_bar() shows it
@@ -658,6 +661,11 @@ class App:
             m.add_command(label=('✓  ' if key in self.tiles_on else '     ') + label,
                           command=lambda key=key: self.toggle_tile(key))
         m.tk_popup(e.x_root, e.y_root)
+
+    def help(self):
+        """Opens the help page of the tab on screen."""
+        tabs = {'Database': self.data_tabs, 'Player': self.player_tabs}.get(self.sections.tab('current', 'text'), self.tabs)
+        open_help(TABS.get(tabs.tab('current', 'text'), ''))
 
     def toggle_tile(self, key):
         self.tiles_on = [k for k in TILES if (k in self.tiles_on) != (k == key)]

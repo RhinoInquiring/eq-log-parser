@@ -12,6 +12,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from mobdb import MODE_SQL, TIERS, named_mobs
+from helpdoc import open_help
 from overlay import ACCENT, BOLD, CARD, DIM, FG, FONT, HEAD, HEAD_BG, HEAL, PAD, SMALL, Overlay, clip, load_cfg, save_cfg
 
 DAY = 86400
@@ -154,6 +155,7 @@ class BossOverlay(Overlay):
             sub.add_command(label=f'{a:.0%}' + ('  ✓' if self.alpha == a else ''), command=lambda a=a: self._set(alpha=a))
         m.add_cascade(label='Opacity', menu=sub)
         m.add_command(label='Click-through (undo in main window)', command=lambda: self.set_click_through(True))
+        m.add_command(label='Help', command=lambda: open_help('overlays.html#bosses'))
         m.add_command(label='Close raid bosses', command=self.close)
         m.tk_popup(e.x_root, e.y_root)
 

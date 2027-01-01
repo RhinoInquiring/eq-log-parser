@@ -11,6 +11,8 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
 
 *Player names in the screenshots are made up.*
 
+**[Help pages](https://rhinoinquiring.github.io/eq-log-parser/)**: every tab and overlay, how to use it, and [what data is collected](https://rhinoinquiring.github.io/eq-log-parser/data.html). The **Help** button in the app opens the page of the tab you are on.
+
 ## Features
 
 - **Dashboard**: current fight, current session or all sessions, stat tiles (right-click to

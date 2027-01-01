@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Combat | EQ Log Parser help</title>
+<meta name="description" content="EQ Log Parser help: Combat.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="page">
+<nav aria-label="Help pages">
+<b><a href="./">EQ Log Parser</a></b>
+<a href="./">Start</a>
+<a href="combat.html" aria-current="page">Combat</a>
+<a href="database.html">Database</a>
+<a href="player.html">Player</a>
+<a href="overlays.html">Overlays</a>
+<a href="tools.html">Tools</a>
+<a href="data.html">What is collected</a>
+<a href="problems.html">Commands and problems</a>
+<hr>
+<a href="https://github.com/RhinoInquiring/eq-log-parser/releases/latest">Download</a>
+<a href="https://github.com/RhinoInquiring/eq-log-parser">GitHub</a>
+<a href="https://eql-lookup.eqllogparser.workers.dev">EQL Lookup</a>
+</nav>
+<main id="main">
+<h1>Combat</h1>
+<p class="lead">What you and your group did, live while you play and for every fight in your log.</p>
+
+<h2 id="sidebar">Pick what to look at</h2>
+<p>The list on the left decides what every page shows:</p>
+<ul>
+<li><b>Current fight</b> and <b>Current session</b> follow the game.</li>
+<li><b>All sessions</b> adds everything up. <b>Zones</b> does it per zone, with group, solo and raid versions under their base zone.</li>
+<li>Below are your sessions by date. Open one to see its zone visits, and a visit to see its fights.</li>
+</ul>
+<p>The line above the title (<em>All sessions › Current session</em>) takes you back up.</p>
+<div class="note">A <b>fight</b> can hold several mobs. It ends 10 seconds after the last one dies, or after 30 quiet seconds. A <b>session</b> ends after 30 minutes without anything happening, or at a new login.</div>
+<p>The <b>tiles</b> show the main numbers. Right-click them to choose which, for example overheal, experience or platinum.</p>
+
+<h2 id="overview">Overview</h2>
+<img src="img/combat-overview.png" width="1400" height="820" alt="Overview page with a chart of damage per fight and three lists below it">
+<ul>
+<li>The chart shows your damage per second (blue) under the rest of the group's (orange). Hover over a bar for its numbers, click it to open that fight.</li>
+<li><b>Damage by player</b>: click a player to see that player in the two lists beside it.</li>
+<li><b>Top abilities</b>: click one to find it on the Players page.</li>
+<li><b>Damage taken</b>: click a mob to open it in Player review.</li>
+</ul>
+
+<h2 id="players">Players</h2>
+<img src="img/combat-players.png" width="1400" height="820" alt="Players page: a row per player with the skills under it">
+<p>One row per player: damage, DPS, share, hits, biggest hit, crits, procs, healing and damage taken. Open a player for each skill, and a skill for each target. Pets are listed under their owner when the log says whose they are.</p>
+
+<h2 id="loot">Loot</h2>
+<p>Every item and coin looted in what you picked, with the time and who it came from.</p>
+
+<h2 id="defense">Defense</h2>
+<img src="img/combat-defense.png" width="1400" height="820" alt="Defense page: hit, miss, dodge, parry, block, riposte and absorb rates">
+<p>How often swings hit, miss, or are dodged, parried, blocked, riposted or absorbed by a rune. First the attacks on your group, then your group's attacks on mobs.</p>
+
+<h2 id="review">Player review</h2>
+<img src="img/combat-review.png" width="1400" height="820" alt="Player review: one player's numbers, with four pages below">
+<p>One player in detail. Pick a <b>mob</b> to see only what happened between the two.</p>
+<ul>
+<li><b>Damage done</b>: skills, and their targets.</li>
+<li><b>Damage taken &amp; defense</b>: what each mob did to the player, and how often its swings were avoided.</li>
+<li><b>Healing</b>: done and received, and how much went over full health. The game credits a lifetap to the mob it hit, so mobs can show up as healers.</li>
+<li><b>Stance &amp; invocation</b>: compares your damage, damage taken and avoidance for each stance and invocation, and counts your procs per melee hit. <b>Spellblade %</b> counts hits of a spell you did not cast. To compare stances, keep the same spell in gem 1.</li>
+</ul>
+<div class="note">The log only holds what happened near you. To see players who are far away, <a href="tools.html#link">link players</a>.</div>
+</main>
+</div>
+</body>
+</html>

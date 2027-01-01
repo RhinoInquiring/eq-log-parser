@@ -20,6 +20,7 @@ from tkinter import ttk
 
 from applog import log
 from eqlog import STEP, VERSION
+from helpdoc import open_help
 from overlay import load_cfg, save_cfg
 
 EVERY, IDLE = 3, 15      # seconds between two exchanges: while anybody fights / otherwise (the relay's free plan has a daily limit)
@@ -455,6 +456,7 @@ class LinkWindow:
         self.copy = ttk.Button(row, text='Copy group invite', command=self.to_clipboard)
         self.leave = ttk.Button(row, text='Stop', command=self.halt)
         self.sync = ttk.Button(row, text='Sync this run', command=self.sync_run)
+        ttk.Button(b, text='Help', command=lambda: open_help('tools.html#link')).pack(side='bottom', anchor='e', pady=(8, 0))
         self.state = ttk.Label(b, text='', justify='left', wraplength=430)
         self.state.pack(anchor='w', pady=(12, 0))
         ttk.Label(b, text='Sent, encrypted: your character\'s name, its pets\' names, the zone, your damage and the mobs you fight. Nothing else. '

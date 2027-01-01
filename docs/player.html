@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Player | EQ Log Parser help</title>
+<meta name="description" content="EQ Log Parser help: Player.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="page">
+<nav aria-label="Help pages">
+<b><a href="./">EQ Log Parser</a></b>
+<a href="./">Start</a>
+<a href="combat.html">Combat</a>
+<a href="database.html">Database</a>
+<a href="player.html" aria-current="page">Player</a>
+<a href="overlays.html">Overlays</a>
+<a href="tools.html">Tools</a>
+<a href="data.html">What is collected</a>
+<a href="problems.html">Commands and problems</a>
+<hr>
+<a href="https://github.com/RhinoInquiring/eq-log-parser/releases/latest">Download</a>
+<a href="https://github.com/RhinoInquiring/eq-log-parser">GitHub</a>
+<a href="https://eql-lookup.eqllogparser.workers.dev">EQL Lookup</a>
+</nav>
+<main id="main">
+<h1>Player</h1>
+<p class="lead">Your character: factions, AAs and raids.</p>
+
+<h2 id="factions">Factions</h2>
+<img src="img/player-factions.png" width="1400" height="820" alt="Factions tab: standings on the left, what raises and lowers one on the right">
+<p>Your standing with every faction, kept current from your log.</p>
+<ol>
+<li>Type <code>/outputfile faction</code> in the game once. Without it the app only knows the changes, not where you stand.</li>
+<li>Pick a faction. On the right is what raises and lowers it: first your own kills and hand-ins with their real points, then quests and mobs from EQL Lookup.</li>
+</ol>
+<ul>
+<li><b>Session</b> is what you gained or lost today, <b>Next level</b> how far the next standing is and about how many more kills that takes.</li>
+<li><b>Find a faction or mob</b> also takes the name of a mob you killed.</li>
+<li>Pick a quest or mob in the list and use the button above it to open it.</li>
+<li>EQL Lookup's lists mostly say only up or down. Points come from your own log.</li>
+</ul>
+
+<h2 id="aas">AAs</h2>
+<img src="img/player-aas.png" width="1400" height="820" alt="AAs tab: points per session and what was bought">
+<p>Unspent points, points per hour for each session, and what you bought. Type <code>/alternateadv list</code> once to also see every ability with its text and the cost of its next rank. The game prints no ranks, so a rank only shows for what you bought while the log was on.</p>
+
+<h2 id="raids">Raids</h2>
+<img src="img/player-raids.png" width="1400" height="820" alt="Raids tab: bosses by zone and the difficulties killed this week">
+<p>Every raid boss by zone, with the day you killed it this week at each difficulty, your kills and the last one.</p>
+<ol>
+<li>Type <code>/outputfile achievements</code> once: that is where the list of bosses comes from.</li>
+<li>Choose <b>Not killed this week</b> to see what is left.</li>
+</ol>
+<p>The log does not say when lockouts reset. The app uses Tuesday 8:00 AM Pacific, which players report but nobody confirmed. <b>Change reset…</b> sets another time.</p>
+</main>
+</div>
+</body>
+</html>

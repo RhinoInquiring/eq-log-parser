@@ -4,6 +4,7 @@ cd /d "%~dp0"
 set V=
 for /f "tokens=2 delims='" %%v in ('findstr /b __version__ app.py') do set V=%%v
 if not defined V echo No __version__ in app.py & exit /b 1
+py -3.13 helpdoc.py || exit /b 1
 py -3.13 eqlog.py || exit /b 1
 py -3.13 link.py || exit /b 1
 py -3.13 lookup.py || exit /b 1

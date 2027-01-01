@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EQ Log Parser help</title>
+<meta name="description" content="How to install and use EQ Log Parser for EverQuest Legends.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="page">
+<nav aria-label="Help pages">
+<b><a href="./">EQ Log Parser</a></b>
+<a href="./" aria-current="page">Start</a>
+<a href="combat.html">Combat</a>
+<a href="database.html">Database</a>
+<a href="player.html">Player</a>
+<a href="overlays.html">Overlays</a>
+<a href="tools.html">Tools</a>
+<a href="data.html">What is collected</a>
+<a href="problems.html">Commands and problems</a>
+<hr>
+<a href="https://github.com/RhinoInquiring/eq-log-parser/releases/latest">Download</a>
+<a href="https://github.com/RhinoInquiring/eq-log-parser">GitHub</a>
+<a href="https://eql-lookup.eqllogparser.workers.dev">EQL Lookup</a>
+</nav>
+<main id="main">
+<h1>EQ Log Parser help</h1>
+<p class="lead">A damage meter, quest tracker and set of overlays for EverQuest Legends. It reads your log and the files the game exports, never the running game.</p>
+<p><a class="get" href="https://github.com/RhinoInquiring/eq-log-parser/releases/latest">Get the latest version</a> <a href="https://github.com/RhinoInquiring/eq-log-parser/releases">Older versions</a></p>
+<img src="img/combat-overview.png" width="1400" height="820" alt="The Combat section: totals of the session, damage per fight, and damage by player, ability and mob">
+<p><em>All names in these pictures are made up.</em></p>
+
+<h2 id="install">Install</h2>
+<ol>
+<li>Download <code>EQ.Log.Parser.&lt;version&gt;.exe</code> from the latest release. It is for Windows, and there is nothing else to install.</li>
+<li>Double-click it. Windows may warn about it because the exe is not signed: click <b>More info</b>, then <b>Run anyway</b>.</li>
+<li>In the game, type <code>/log on</code>. Without it the game writes no log and the app stays empty.</li>
+</ol>
+
+<h2 id="first">First start</h2>
+<ul>
+<li>The app opens the newest log in <code>D:\EverQuest Legends\Logs</code>. If your game is somewhere else it asks for the log once (<code>eqlog_Name_server.txt</code>) and remembers the folder. <b>Open log…</b> switches to another character.</li>
+<li>The first read of a long log takes a moment. Later starts carry on where the last one stopped.</li>
+<li>A window tells you that <b>sharing</b> is on, and how to stop it. <a href="data.html">What is collected</a> has every detail.</li>
+<li>For overlays, run the game windowed or borderless.</li>
+</ul>
+
+<h2 id="exports">Four commands worth typing once</h2>
+<p>The log does not say everything. These make the game write a file that the app reads by itself:</p>
+<div class="scroll"><table>
+<tr><th>Type in the game</th><th>What the app then knows</th></tr>
+<tr><td><code>/outputfile inventory</code></td><td>What you hold and where. Used by My items, quests, the epic tracker and the big bank. Type it again after big changes.</td></tr>
+<tr><td><code>/outputfile achievements</code></td><td>Finished quests and the list of raid bosses.</td></tr>
+<tr><td><code>/outputfile faction</code></td><td>Your standing with every faction. The log keeps it current from then on.</td></tr>
+<tr><td><code>/alternateadv list</code></td><td>Every AA with its text and cost.</td></tr>
+</table></div>
+
+<h2 id="around">Find your way</h2>
+<ul>
+<li><a href="combat.html">Combat</a>: damage, healing, defense and loot, for a fight, a session or a zone.</li>
+<li><a href="database.html">Database</a>: every mob you killed, quests, your items and the spells you read.</li>
+<li><a href="player.html">Player</a>: factions, AAs and raids.</li>
+<li><a href="overlays.html">Overlays</a>: nine small windows that sit on top of the game.</li>
+<li><a href="tools.html">Tools</a>: link players, share data, the big bank window, updates.</li>
+<li><a href="data.html">What is collected</a>: what leaves your PC, and what never does.</li>
+<li><a href="problems.html">Commands and problems</a>: every chat command, and what to do when something does not work.</li>
+</ul>
+<p>In the app, <b>Help</b> at the top right opens the page of the tab you are on. Most overlays have <b>Help</b> in their right-click menu.</p>
+</main>
+</div>
+</body>
+</html>

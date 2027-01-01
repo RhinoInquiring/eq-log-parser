@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 from urllib.parse import quote_plus
 
+from helpdoc import open_help
 from lookup import data, find, open_url
 from overlay import ACCENT, BOLD, DIM, F, HEAD, HEAD_BG, LINE, PAD, SMALL, Overlay
 
@@ -108,6 +109,7 @@ class SearchOverlay(Overlay):
         for a in (1.0, 0.95, 0.85, 0.7, 0.55):
             m.add_command(label=f'Opacity {a:.0%}' + ('  ✓' if a == self.alpha else ''), command=lambda a=a: self._set(alpha=a))
         m.add_separator()
+        m.add_command(label='Help', command=lambda: open_help('overlays.html#search'))
         m.add_command(label='Close search', command=self.close)
         m.tk_popup(e.x_root, e.y_root)
 

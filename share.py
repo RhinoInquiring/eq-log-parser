@@ -24,6 +24,7 @@ import mobdb
 from applog import log
 from link import QUIET, _NoRedirect
 from lookup import SITE
+from helpdoc import open_help
 from overlay import ACCENT, load_cfg, save_cfg
 
 KEY = re.compile(r'[\w-]{20,100}', re.A)
@@ -383,6 +384,7 @@ class ShareWindow:
         self.go = ttk.Button(row, command=self.switch)
         self.go.pack(side='left')
         ttk.Button(row, text='Preview', command=self.preview).pack(side='left', padx=6)
+        ttk.Button(row, text='What is collected', command=lambda: open_help('data.html')).pack(side='left')
         self.state = ttk.Label(b, justify='left', wraplength=560)
         self.state.pack(anchor='w', pady=(12, 0))
         self.hint = '' if share.on or not c.get('on') or agreed(c) else 'Reports now hold more than when you turned this on: read above what goes out, then start again.'

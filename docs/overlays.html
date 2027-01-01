@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overlays | EQ Log Parser help</title>
+<meta name="description" content="EQ Log Parser help: Overlays.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="page">
+<nav aria-label="Help pages">
+<b><a href="./">EQ Log Parser</a></b>
+<a href="./">Start</a>
+<a href="combat.html">Combat</a>
+<a href="database.html">Database</a>
+<a href="player.html">Player</a>
+<a href="overlays.html" aria-current="page">Overlays</a>
+<a href="tools.html">Tools</a>
+<a href="data.html">What is collected</a>
+<a href="problems.html">Commands and problems</a>
+<hr>
+<a href="https://github.com/RhinoInquiring/eq-log-parser/releases/latest">Download</a>
+<a href="https://github.com/RhinoInquiring/eq-log-parser">GitHub</a>
+<a href="https://eql-lookup.eqllogparser.workers.dev">EQL Lookup</a>
+</nav>
+<main id="main">
+<h1>Overlays</h1>
+<p class="lead">Small windows that stay on top of the game. Turn them on under <b>Overlays</b> at the top right of the app. Run the game windowed or borderless.</p>
+<ul>
+<li><b>Move</b>: drag it. <b>Resize</b>: drag the bottom right corner.</li>
+<li><b>Options</b>: right-click it. Opacity, closing it and its own settings are there.</li>
+<li><b>Click-through</b> lets your clicks go to the game. Turn it off again in the app: <b>Overlays → Click-through</b>.</li>
+<li>The app opens your overlays again at the next start, except the item reader.</li>
+</ul>
+<p>Jump to: <a href="#dps">DPS meter</a> · <a href="#epic">Epic item tracker</a> · <a href="#quest">Quest tracker</a> · <a href="#search">EQL Lookup search</a> · <a href="#timers">Respawn timers</a> · <a href="#bosses">Raid bosses left</a> · <a href="#questalerts">Quest alerts</a> · <a href="#alerts">Alerts</a> · <a href="#reader">Item reader</a></p>
+
+<h2 id="dps">DPS meter</h2>
+<img src="img/ov-dps.png" width="340" height="488" alt="DPS meter: damage bars, your skills, top hits, healing, defense, procs and experience">
+<p>Who does how much damage in this fight, then your own skills, top hits, healing, defense, procs and experience.</p>
+<p>Right-click for damage or healing bars, how many to show, and which sections. <b>Overlays → Customize DPS meter…</b> has all of it in one window: order, layout side by side, cards or compact text.</p>
+<img src="img/win-customize.png" width="598" height="437" alt="The Customize window with a row per section">
+
+<h2 id="epic">Epic item tracker</h2>
+<img src="img/ov-epic.png" width="360" height="420" alt="Epic item tracker with a monk's items in all zones">
+<p>Epic 1.0 items to get in the zone you are in, your classes first. Your classes come from <code>/who</code>; what you have comes from <code>/outputfile inventory</code> and your loot since.</p>
+<ul>
+<li>Click an item to mark it yourself. A blue ✓ is your own mark.</li>
+<li>Right-click for all zones, only your classes, hiding what you have, or to pick classes.</li>
+</ul>
+
+<h2 id="quest">Quest tracker</h2>
+<img src="img/ov-quest.png" width="340" height="420" alt="Quest tracker with the steps of Slave Keys">
+<p>The steps of a quest you <a href="database.html#quests">track</a>. Click a step to tick it off. Click a blue <code>/say</code> or <code>/way</code> to copy it, then paste it into the game's chat.</p>
+<p>Right-click to switch quests, show only the current and next step or the full walkthrough, or undo the last tick.</p>
+
+<h2 id="search">EQL Lookup search</h2>
+<img src="img/ov-search.png" width="380" height="420" alt="Search overlay with two results for ghoulbane">
+<p>Look something up without leaving the game. Click the box and type a name; misspelled is fine. Click a result to open its page in your browser, or press Enter for the first one. <b>Esc</b> gives the keyboard back to the game.</p>
+
+<h2 id="timers">Respawn timers</h2>
+<img src="img/ov-timers.png" width="340" height="71" alt="Respawn timers counting down for a named mob">
+<p>A countdown for each named mob you killed in this zone. The time is the shortest gap between your own kills, so it gets better as you farm, and a mob can be up earlier than shown.</p>
+<ul>
+<li><code>~</code> means you have not timed this mob yet; it borrows the zone's usual time. <code>≤</code> means it was measured across visits.</li>
+<li><b>Camp</b> in the title times every mob you kill here, not only named ones, until you click it again or leave. <code>×3</code> is how many of that name spawn here.</li>
+<li>Right-click a mob to set its time or count yourself.</li>
+<li>Raids and dungeon crawls have no respawns. The log does not say that a zone is a crawl: right-click, then <b>This is a dungeon crawl</b>.</li>
+</ul>
+
+<h2 id="bosses">Raid bosses left</h2>
+<img src="img/ov-bosses.png" width="340" height="115" alt="Raid bosses left: four of five in the Plane of Fear">
+<p>The bosses still alive in the raid you are in. One disappears when it dies. The list comes from <code>/outputfile achievements</code> and from the named mobs you killed there before. "Not always here" means it was missing in an earlier raid.</p>
+<p>Right-click a boss if it died too far away for your log, or if it is not a boss.</p>
+
+<h2 id="questalerts">Quest alerts</h2>
+<img src="img/ov-qalert.png" width="400" height="297" alt="Result of a lookup: who drops Bone Chips and which quests want them">
+<p>Stays hidden until it has something to tell:</p>
+<ul>
+<li>You <code>/con</code> a mob that starts a quest, drops something for one, or is part of one.</li>
+<li>You loot an item that a quest for your classes wants.</li>
+<li>You ask for it, see below.</li>
+</ul>
+<p>Click a quest to open it in the app. <b>EQL</b>, <b>Wiki</b> and <b>Alla</b> open it on EQL Lookup, the EQ Legends wiki or Allakhazam. Right-click for the sound, how long it stays, and what to alert about.</p>
+<h3 id="lookup">Look up an item: <code>/say lookup</code></h3>
+<p>Type <code>/say lookup</code>, link an item, press Enter. You see who drops it, its stats and every quest for it.</p>
+<h3 id="ground">Save where an item lies: <code>/say ground</code></h3>
+<p>Type <code>/say ground</code> and link or type the item, then <code>/loc</code> where it lies, within two minutes. Find it again in <b>My items</b>, filter <b>Ground items</b>.</p>
+<h3 id="spawn">Save where a mob spawns</h3>
+<p>Type <code>/loc</code> within two minutes after it died. The alert asks if it spawns there; only <b>Yes</b> saves it. Say no if you pulled it somewhere else first.</p>
+<div class="note">Players near you can read what you <code>/say</code>. Quest alerts must be on for these three.</div>
+
+<h2 id="alerts">Alerts</h2>
+<img src="img/ov-banner.png" width="236" height="104" alt="Alert banner: STUNNED, Rare: Froggy">
+<p>Big text and a sound when something happens: you are stunned or summoned, somebody sends you a tell, you <code>/con</code> a rare creature, or a respawn timer runs out.</p>
+<img src="img/win-alerts.png" width="443" height="408" alt="Window to choose alerts and their sounds">
+<p><b>Overlays → Customize alerts…</b> picks which ones and their sounds.</p>
+<ul>
+<li><b>Your own</b>: type any words and click <b>Add</b>. Every log line with those words then sets off an alert.</li>
+<li><b>Move the banner</b>: drag it where you want it, then click <b>Done</b>.</li>
+</ul>
+
+<h2 id="reader">Item reader</h2>
+<img src="img/ov-reader.png" width="480" height="160" alt="The reader's bar in green, gold and red">
+<p>Reads the window of an item or spell off the screen, saves it and compares it with EQL Lookup.</p>
+<ol>
+<li>Turn it on and drag an item or spell window into the frame.</li>
+<li>Hold still for about three seconds.</li>
+<li>Look at the bar: <b>green</b> is saved and the same as on EQL Lookup, <b>gold</b> is saved but new or different, <b>red</b> is not saved and says why.</li>
+</ol>
+<ul>
+<li>Only one window in the frame, with its top in view. For an item its "Size:" line must show too, for a spell its effects.</li>
+<li>Click the item's Lore tab to save that text as well.</li>
+<li>For a spell such as Clarity II, its <b>Tier</b> line must be in view: the name alone could also be rank 2 of Clarity.</li>
+<li><b>Read again</b> on the bar tries once more.</li>
+</ul>
+<p>What you read is in <a href="database.html#items">My items</a> and <a href="database.html#spells">Spells read</a>. The app looks at that part of the screen only while the frame is open, and reads the text on your own PC.</p>
+</main>
+</div>
+</body>
+</html>

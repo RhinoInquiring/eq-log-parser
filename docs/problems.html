@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commands and problems | EQ Log Parser help</title>
+<meta name="description" content="EQ Log Parser help: Commands and problems.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="page">
+<nav aria-label="Help pages">
+<b><a href="./">EQ Log Parser</a></b>
+<a href="./">Start</a>
+<a href="combat.html">Combat</a>
+<a href="database.html">Database</a>
+<a href="player.html">Player</a>
+<a href="overlays.html">Overlays</a>
+<a href="tools.html">Tools</a>
+<a href="data.html">What is collected</a>
+<a href="problems.html" aria-current="page">Commands and problems</a>
+<hr>
+<a href="https://github.com/RhinoInquiring/eq-log-parser/releases/latest">Download</a>
+<a href="https://github.com/RhinoInquiring/eq-log-parser">GitHub</a>
+<a href="https://eql-lookup.eqllogparser.workers.dev">EQL Lookup</a>
+</nav>
+<main id="main">
+<h1>Commands and problems</h1>
+<p class="lead">Every chat command the app listens to, and what to do when something does not work.</p>
+
+<h2 id="commands">Commands</h2>
+<div class="scroll"><table>
+<tr><th>Type in the game</th><th>What it does</th></tr>
+<tr><td><code>/log on</code></td><td>Makes the game write its log. Nothing works without it.</td></tr>
+<tr><td><code>/outputfile inventory</code></td><td>What you hold, for items, quests, epics and the big bank</td></tr>
+<tr><td><code>/outputfile achievements</code></td><td>Finished quests and raid bosses</td></tr>
+<tr><td><code>/outputfile faction</code></td><td>Your faction standings</td></tr>
+<tr><td><code>/alternateadv list</code></td><td>All AAs with text and cost</td></tr>
+<tr><td><code>/who</code></td><td>Tells the app your classes, for epics and quests</td></tr>
+<tr><td><code>/con</code></td><td>A mob's level, whether it is rare, and its quests (<a href="overlays.html#questalerts">quest alerts</a>)</td></tr>
+<tr><td><code>/say lookup</code> + item</td><td><a href="overlays.html#lookup">Looks the item up</a></td></tr>
+<tr><td><code>/say ground</code> + item, then <code>/loc</code></td><td><a href="overlays.html#ground">Saves where it lies</a></td></tr>
+<tr><td><code>/loc</code> after a kill</td><td><a href="overlays.html#spawn">Saves where the mob spawns</a>, if you say yes</td></tr>
+</table></div>
+
+<h2 id="empty">The app stays empty</h2>
+<ol>
+<li>Type <code>/log on</code> in the game and hit something.</li>
+<li>Look at the bottom of the app: is that the log of the character you are playing? If not, click <b>Open log…</b>.</li>
+</ol>
+
+<h2 id="overlay">An overlay does not show, or cannot be clicked</h2>
+<ul>
+<li>Set the game to windowed or borderless. Nothing can be drawn over true full screen.</li>
+<li>If clicks go through it: in the app, untick <b>Overlays → Click-through</b>.</li>
+<li><b>Quest alerts</b> are hidden until there is something to tell.</li>
+<li>If it is off the screen after you changed monitors, close the app and remove that overlay's <code>"geometry"</code> from <code>%USERPROFILE%\.eq-log-parser.json</code>.</li>
+</ul>
+
+<h2 id="site">EQL Lookup does not answer</h2>
+<p>The app tries again every minute. Until then your fights, kills, loot, factions and tracked quests work as always; stats, the list of all quests and the search come back with the connection.</p>
+
+<h2 id="reader">The item reader says "Not saved"</h2>
+<p>The bar says why. Most often the window is cut off or two windows are in the frame. See <a href="overlays.html#reader">Item reader</a>.</p>
+
+<h2 id="numbers">Numbers look too low</h2>
+<p>Your log only holds what happens near you. <a href="tools.html#link">Link players</a> adds the damage of the others. A mob's health is a minimum for the same reason.</p>
+
+<h2 id="warning">Windows warns about the exe</h2>
+<p>It is not signed, which costs money every year. Click <b>More info → Run anyway</b>. The <a href="https://github.com/RhinoInquiring/eq-log-parser">source code</a> is open, and you can run it from there instead.</p>
+
+<h2 id="report">Report a problem</h2>
+<p>Open an <a href="https://github.com/RhinoInquiring/eq-log-parser/issues">issue on GitHub</a>. Say what you did, and add the last lines of <code>app.log</code> (button <b>App logs</b>). Issues are public and the log can hold your character's name, so read it first.</p>
+</main>
+</div>
+</body>
+</html>
