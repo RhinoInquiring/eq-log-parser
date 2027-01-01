@@ -41,7 +41,7 @@ import timers
 import update
 from overlay import CustomizeWindow, EpicOverlay, Overlay, QuestOverlay, load_cfg, save_cfg, short
 
-__version__ = '0.13.0'
+__version__ = '0.14.0'
 LOG_DIR = r'D:\EverQuest Legends\Logs'
 BREAK_COLS = ('Damage', 'DPS', '%', 'Hits', 'Max', 'Crit %', 'Avg', 'Proc %', 'Healing', 'Taken')
 BREAK_W = (85, 60, 45, 50, 65, 55, 60, 55, 75, 75)
@@ -1746,7 +1746,7 @@ class App:
         tk.Label(text, text=f'A new version is available: {tag.lstrip("v")}  (you have {__version__})', bg=gold, fg=ink,
                  font=(FONT, 11, 'bold')).pack(anchor='w')
         notes = title.split('—', 1)[-1].strip() if '—' in title else title
-        tk.Label(text, text=f'{notes}  ·  download it, close this app, and replace your old exe with the new one',
+        tk.Label(text, text=f'{notes}  ·  download it, close this app, and open the new exe; you can delete the old one',
                  bg=gold, fg=ink, font=(FONT, 9)).pack(anchor='w')
 
         def button(label, cmd, primary=False):

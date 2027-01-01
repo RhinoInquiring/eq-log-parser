@@ -1,6 +1,9 @@
 @echo off
-rem Builds dist\EQ Log Parser.exe (needs: py -3.13 -m pip install -r requirements.txt pyinstaller)
+rem Builds dist\EQ Log Parser 1.2.3.exe, with the version from app.py (needs: py -3.13 -m pip install -r requirements.txt pyinstaller)
 cd /d "%~dp0"
+set V=
+for /f "tokens=2 delims='" %%v in ('findstr /b __version__ app.py') do set V=%%v
+if not defined V echo No __version__ in app.py & exit /b 1
 py -3.13 eqlog.py || exit /b 1
 py -3.13 link.py || exit /b 1
 py -3.13 lookup.py || exit /b 1
@@ -22,4 +25,5 @@ py -3.13 alerts.py || exit /b 1
 py -3.13 questalert.py || exit /b 1
 py -3.13 search.py || exit /b 1
 py -3.13 bankui.py || exit /b 1
-py -3.13 -m PyInstaller --noconfirm --onefile --windowed --splash splash.png --name "EQ Log Parser" app.py
+py -3.13 -m PyInstaller --noconfirm --onefile --windowed --splash splash.png --name "EQ Log Parser" app.py || exit /b 1
+move /y "dist\EQ Log Parser.exe" "dist\EQ Log Parser %V%.exe"

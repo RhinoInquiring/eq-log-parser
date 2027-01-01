@@ -223,7 +223,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
 
 ## Install
 
-1. Download `EQ Log Parser.exe` from the latest release (Windows; nothing else to install)
+1. Download `EQ.Log.Parser.<version>.exe` from the latest release (Windows; nothing else to install)
 2. Double-click it
 
 It opens the newest `eqlog_*.txt` in `D:\EverQuest Legends\Logs`. If your game is elsewhere it
