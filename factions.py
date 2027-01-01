@@ -1,30 +1,32 @@
 """Faction standings kept current from the log: the game's export plus every change since. And the Factions tab.
 
 A 'could not possibly get any better / worse' line means the end of the scale, so it gives the exact standing by itself.
-What raises and lowers a faction is your own kills and hand-ins (mobdb) and the wiki's lists (faction_data).
+What raises and lowers a faction is your own kills and hand-ins (mobdb) and the lists of its page on EQL Lookup.
 """
-import functools
-import json
+import queue
 import re
+import threading
 import time
 import tkinter as tk
 from tkinter import ttk
 
+import lookup
 import mobdb
-from lookup import open_page
+from applog import log
+from lookup import data, open_page
 from quests import CONS, MAX, con
 
 ENDS = {'better': MAX, 'worse': -MAX}
 TOP = 12             # rows of one kind shown before the rest is folded away
 RECENT = 20          # changes in one direction the usual step is taken from
-# the wiki's spelling -> the game's, as key() writes both
+# the site's spelling -> the game's, as key() writes both
 SAME = {'merchantsofogguk': 'merchantsofoggok', 'neriaktrolls': 'neriaktroll', 'oggukresidents': 'oggokresident',
         'shralockorcs': 'shralokorcs', 'templeofsolro': 'templeofsolusekro', 'citizensofqeynos': 'qeynoscitizens'}
 MIN_HOURS = 1 / 12   # no per-hour rate in the first 5 minutes of a session
 
 
 def key(name):
-    """The same for the wiki's and the game's name of a faction."""
+    """The same for the site's and the game's name of a faction."""
     k = re.sub(r'[^a-z0-9]', '', re.sub(r'\(.*?\)', '', name.lower()))
     return SAME.get(k, k)
 
@@ -75,11 +77,9 @@ def table(values, events, start, now):
     return sorted(rows, key=lambda r: (-r['last'], r['name']))
 
 
-@functools.cache
-def wiki():
-    """{key(name): what the wiki knows: name, page, and what raises and lowers it}."""
-    from faction_data import DATA
-    return {key(f['name']): f for f in map(json.loads, DATA.strip().splitlines())}
+def pages():
+    """{key(name): the address of its page on EQL Lookup}."""
+    return {key(name): at for at, name in data().factions.items()}
 
 
 def yours(rows, name):
@@ -96,12 +96,12 @@ def yours(rows, name):
     return {up: sorted(d.values(), key=lambda r: (-(r['high'] or 0), -r['times'], r['src'].lower())) for up, d in out.items()}
 
 
-def sources(name, rows, value):
+def sources(name, rows, value, page=None):
     """What changes a faction -> {'raise' / 'lower': [(heading, open at first?, [(text, points, times to the next level, level, details, action)])]}: what your
-    log shows with the real points, then quests and mobs from the wiki, which only knows the direction.
-    action = ('quest', page) or ('way', command)."""
-    known, own, out = wiki().get(key(name), {}), yours(rows, name), {}
-    seen = {r['src'].lower() for d in own.values() for r in d}   # your log is right where the wiki says otherwise
+    log shows with the real points, then quests and mobs of its page on EQL Lookup, which only knows the direction.
+    action = ('quest', title) or ('npc', name, zone)."""
+    known, own, out = page or {}, yours(rows, name), {}
+    seen = {r['src'].lower() for d in own.values() for r in d}   # your log is right where the site says otherwise
     for way, up in (('raise', True), ('lower', False)):
         groups, mine = [], []
         ahead = next_level(value, True) if up and value is not None and value < MAX else None
@@ -118,11 +118,12 @@ def sources(name, rows, value):
         if mine[TOP:]:
             groups.append((f'Seen in your log: {len(mine) - TOP} more', False, mine[TOP:]))
         if quests := known.get(way + '_quests'):
-            groups.append((f'Quests  ·  {len(quests)}', len(quests) <= TOP, [(shown, '', '', '', '', ('quest', page)) for page, shown in quests]))
+            groups.append((f'Quests  ·  {len(quests)}', len(quests) <= TOP, [(q[0], '', '', '', '', ('quest', q[0])) for q in quests]))
         zones = {}
-        for mob, zone, level, at in known.get(way, []):
+        for at, *_ in known.get(way, ()):
+            mob, zone, level = data().npcs.get(at, (at.replace('-', ' '), '', ''))
             if mob.lower() not in seen:
-                zones.setdefault(zone or 'Zone not known', []).append((mob, '', '', level, '', at and ('way', f'/way {at[0]:g}, {at[1]:g}')))
+                zones.setdefault(zone or 'Zone not known', []).append((mob, '', '', level, '', ('npc', mob, zone)))
         for zone, mobs in sorted(zones.items()):
             groups.append((f'{zone}  ·  {len(mobs)} mob{"s" * (len(mobs) > 1)}', len(zones) == 1, mobs))
         out[way] = groups
@@ -137,6 +138,7 @@ class FactionTab:
         """open_quest(title) shows its checklist or its page on EQL Lookup; copy(command, button) puts it on the clipboard."""
         self.lock, self.open_quest, self.copy = lock, open_quest, copy
         self.stamp = self.data = self.shown = self.db_stamp = None
+        self.found, self.came, self._asking = {}, queue.Queue(), set()   # address -> its page, None = the site has none, '' = no answer
         self.src, self.actions, self.rows = [], {}, {}   # faction_sources(); row -> what it does; faction -> its table() row
         self.order, self.reverse = None, False   # None: last changed first, or by name when all are shown
         self.frame = f = ttk.Frame(parent, padding=(12, 8))
@@ -172,7 +174,7 @@ class FactionTab:
         self.title.pack(anchor='w')
         self.info = ttk.Label(names, style='Status.TLabel')
         self.info.pack(anchor='w')
-        self.wiki = ttk.Button(head, text='Open on EQL Lookup', command=lambda: open_page('faction', wiki()[key(self.shown)]['name']))
+        self.wiki = ttk.Button(head, text='Open on EQL Lookup', command=lambda: open_page('faction', data().factions[pages()[key(self.shown)]]))
         act = ttk.Frame(right)
         act.pack(fill='x', pady=(10, 6))
         self.act = ttk.Button(act, style='Cell.TButton', takefocus=False, command=self.do)
@@ -191,7 +193,7 @@ class FactionTab:
 
     def update(self, events, values, exported, start, log_start, now, db=None, changes=0):
         """Called every tick; redraws when a faction changed or a minute passed, if the tab is on screen."""
-        stamp = (len(events), exported, start, int(now // 60), changes)
+        stamp = (len(events), exported, start, int(now // 60), changes, bool(data()))
         if self.frame.winfo_viewable() and stamp != self.stamp:
             self.stamp, self.data = stamp, (events, values, exported, start, log_start, now)
             if db is not None and (id(db), changes) != self.db_stamp:
@@ -211,14 +213,13 @@ class FactionTab:
         events, values, exported, start, log_start, now = self.data
         show, find = self.show.get(), self.find.get().strip().lower()
         every = dict(values)
-        for name in {r[0] for r in self.src} | (set() if exported else {f['name'] for f in wiki().values()}):   # the export lists them all
+        for name in {r[0] for r in self.src} | (set() if exported else set(data().factions.values())):   # the export lists them all
             every.setdefault(name, None)
         rows = table(every, events, start, now)
         self.rows = {r['name']: r for r in rows}
-        hit = set()   # factions a mob you look for changes
+        hit = set()   # factions a mob you look for changed in your log
         if len(find) > 2:
-            hit = {key(r[0]) for r in self.src if find in r[1].lower()} | {
-                k for k, f in wiki().items() if any(find in m[0].lower() for way in ('raise', 'lower') for m in f.get(way, []))}
+            hit = {key(r[0]) for r in self.src if find in r[1].lower()}
         shown = [r for r in rows if (find in r['name'].lower() or key(r['name']) in hit) and (
             find or show == 'all' or r['last'] and (show == 'log' or r['gain'] is not None))]
         if self.order or show == 'all':
@@ -266,42 +267,72 @@ class FactionTab:
             bits.append('last change ' + time.strftime('%b %d %H:%M', time.localtime(r['last'])))
         self.info.config(text='  ·  '.join(bits))
         self.wiki.pack_forget()
-        if key(name) in wiki():
+        at = pages().get(key(name))
+        if at:
             self.wiki.pack(side='right', anchor='n')
-        tv, found = self.what, sources(name, self.src, v)
+            if at not in self.found or fresh and self.found[at] == '':
+                self.ask(at)
+        page = self.found.get(at)
+        tv, found = self.what, sources(name, self.src, v, page)
         opened = {} if fresh else {i: tv.item(i, 'open') for top in tv.get_children() for i in (top, *tv.get_children(top))}
         top, sel = 0 if fresh else tv.yview()[0], () if fresh else tv.selection()
         tv.delete(*tv.get_children())
         self.actions = {}
         for way, text in (('raise', 'Raises it'), ('lower', 'Lowers it')):
-            tv.insert('', 'end', iid=way, text=text if found[way] else f'{text}: nothing known yet', open=opened.get(way, True), tags=(way,))
+            tv.insert('', 'end', iid=way, text=text if found[way] else text + (': getting the list from EQL Lookup…' if at in self._asking else ': EQL Lookup does not answer' if page == '' or not data() else ': nothing known yet'), open=opened.get(way, True), tags=(way,))
             for heading, is_open, rows in found[way]:
                 g = f'{way}|{heading.split("  ·  ")[0]}'
                 tv.insert(way, 'end', iid=g, text=heading, open=bool(opened.get(g, is_open)), tags=('visit',))
                 for n, (text_, points, more, level, detail, action) in enumerate(rows):
                     iid = f'{g}|{n}|{text_}'
-                    quest = action and action[0] == 'quest'
-                    tv.insert(g, 'end', iid=iid, text=text_, values=(points, more, level, action[1] if action and not quest else detail), tags=('go',) if quest else ())
+                    tv.insert(g, 'end', iid=iid, text=text_, values=(points, more, level, detail), tags=('go',) if action else ())
                     if action:
                         self.actions[iid] = action
         tv.selection_set([i for i in sel if tv.exists(i)])
         tv.yview_moveto(top)
         self.picked()
 
+    def ask(self, at):
+        """Gets a faction's page in the background; it shows when it came."""
+        if at in self._asking:
+            return
+        self._asking.add(at)
+
+        def work():
+            try:
+                page = lookup.page('faction', at)
+            except (OSError, ValueError) as e:
+                log.warning('EQL Lookup did not answer about %s: %s', at, e)
+                page = ''
+            self.came.put((at, page))
+        threading.Thread(target=work, daemon=True).start()
+        if len(self._asking) == 1:
+            self.frame.after(50, self._arrived)
+
+    def _arrived(self):
+        while not self.came.empty():
+            at, page = self.came.get()
+            self._asking.discard(at)
+            self.found[at] = page
+            if self.shown and pages().get(key(self.shown)) == at:
+                self.pick(True)
+        if self._asking:
+            self.frame.after(50, self._arrived)
+
     def picked(self):
-        kind, what = self.actions.get(next(iter(self.what.selection()), None), (None, None))
+        kind = self.actions.get(next(iter(self.what.selection()), None), (None,))[0]
         self.act.pack_forget()
         if kind:
-            self.act.config(text=f'Copy {what}' if kind == 'way' else 'Open this quest')
+            self.act.config(text='Open on EQL Lookup' if kind == 'npc' else 'Open this quest')
             self.act.pack(side='left', padx=(0, 10), before=self.hint)
-        self.hint.config(text='or double-click the row' if kind else 'Points are from your own log. Pick a mob for its /way, or a quest to open it.')
+        self.hint.config(text='or double-click the row' if kind else 'Points are from your own log. Pick a mob or a quest to open it.')
 
     def do(self):
-        kind, what = self.actions.get(next(iter(self.what.selection()), None), (None, None))
-        if kind == 'way':
-            self.copy(what, self.act)
+        kind, *what = self.actions.get(next(iter(self.what.selection()), None), (None,))
+        if kind == 'npc':
+            open_page('npc', *what)
         elif kind:
-            self.open_quest(what)
+            self.open_quest(*what)
 
 
 if __name__ == '__main__':
@@ -326,8 +357,10 @@ if __name__ == '__main__':
     s = sources('Orcs', src, 103)
     assert s['raise'] == [('Seen in your log', True, [('Hand-in to Elder Fay', '+11', '~37x', '', '2x  ·  Hill', None)])], s
     assert s['lower'] == [('Seen in your log', True, [('a bat', '-5 to -8', '', '', '4x  ·  Hill, Cave', None)])], s
-    s = sources('Crushbone Orcs', [('Crushbone Orcs', 'Orc Pawn', 0, 0, 'Crushbone', 1, None, None, 9)], None)
-    assert s['lower'][0][2] == [('Orc Pawn', '-?', '', '', '1x  ·  Crushbone  ·  you were at the limit', None)] and s['lower'][1][0].startswith('Quests')
-    assert any(h.startswith('Greater Faydark') for h, *_ in s['raise']) and not any(m[0].lower() == 'orc pawn' for h, _, rows in s['lower'][1:] for m in rows)
-    assert sources('No Such Faction', [], 0) == {'raise': [], 'lower': []} and key('Temple Of Sol Ro') == key('Temple of Solusek Ro') and len(wiki()) > 240
+    lookup.sample()
+    page = lookup.page('faction', pages()[key('Crushbone Orcs')])
+    s = sources('Crushbone Orcs', [('Crushbone Orcs', 'Orc Pawn', 0, 0, 'Crushbone', 1, None, None, 9)], None, page)
+    assert s['lower'][0][2] == [('Orc Pawn', '-?', '', '', '1x  ·  Crushbone  ·  you were at the limit', None)] and s['lower'][1][0].startswith('Quests'), s
+    assert any(a[-1] and a[-1][0] == 'npc' and a[-1][2] for _, _, rows in s['raise'] for a in rows) and not any(m[0].lower() == 'orc pawn' for h, _, rows in s['lower'][1:] for m in rows)
+    assert sources('No Such Faction', [], 0) == {'raise': [], 'lower': []} and key('Temple Of Sol Ro') == key('Temple of Solusek Ro')
     print('ok')

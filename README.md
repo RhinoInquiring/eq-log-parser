@@ -77,8 +77,8 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
 - **Player > Factions tab**: your standing with every faction, kept current: the game's export (type `/outputfile faction` in
   game once) plus every change in your log since. Shows what this session gained or lost, per hour, and how far the next
   level is. The quests' faction checks use the same live numbers. Pick a faction to see what raises and lowers it: your own
-  kills and hand-ins with the real points each gave, then the quests and mobs the wiki lists, by zone, with their /way.
-  The wiki's own point values do not match this game, so only its up or down is shown. Find also takes a mob's name.
+  kills and hand-ins with the real points each gave, then the quests and mobs of its page on EQL Lookup, by zone.
+  The site's lists only say up or down, no points. Find also takes the name of a mob from your log.
 - **Big bank window** (**Bank** menu > **Install the big bank window…**): all your bank bags in one resizable window, from
   [EQ Legends Big Bank](https://github.com/RhinoInquiring/eq-legends-big-bank), for the themes `default`, `default_light` and
   `default_modern`. Tick the ones you want, or **All themes**; untick one to put its original window back. The app installs it, so
@@ -114,10 +114,10 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   Quests tab or a right-click on the alert. Right-click it for the
   sound, how long it stays, common items (left out at first), or to stop alerts for one quest.
   `/say lookup` and a linked item shows which mobs drop that item and every quest for it, for any class,
-  completed or not. It also asks EQL Lookup (only the name you looked up is sent): mobs only that site knows, a line that says where its stats and
-  the wiki's differ (or those of the item window, if you read it with the item reader), and an **EQL** button for the page. Others nearby can see what you say.
+  completed or not. Who drops it and its stats come from EQL Lookup a moment later (only the name you looked up is sent), with where they differ
+  from the item window if you read it with the item reader, and an **EQL** button for the page. Others nearby can see what you say.
 - **Ground items**: `/say ground` and a linked (or typed) item, then `/loc` where it lies within two minutes. The spot is saved with the zone:
-  `/say lookup` shows it, and Database → Items has it with a `/way` to copy (pick **Ground items** to see all of them).
+  `/say lookup` shows it, and Database → My items has it with a `/way` to copy (pick **Ground items** to see all of them).
 - **Spawn points**: with quest alerts on, type `/loc` within two minutes after a mob died and the alert asks if it spawns there. Only
   **Yes** saves the spot (say no if you pulled it somewhere else first); without an answer it goes away after 30 seconds. Database → NPC shows a mob's
   spawn points with a `/way` to copy; right-click the mob to remove one. They stay on your PC.
@@ -136,19 +136,19 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
   it waits and goes later. You need a key from whoever runs the site. **Preview** shows every report word for word, before you turn anything on.
   - Sent: the zone and its version, the day, whether you were in a group, how often each NPC died, its loot, chests, and each item's ID in the game once, as far as your loot filter and inventory files have it.
   - Untick **Only kills and loot** to also send levels and health of NPCs, their hardest melee hit, faction changes, and items you saved with `/say ground` with their spot.
-  - Never sent: your character's name, other players, pets, chat, what NPCs say, your damage. A one-word name the wiki does not know could be a player, so it stays on your PC.
+  - Never sent: your character's name, other players, pets, chat, what NPCs say, your damage. A one-word name the site does not know could be a player, so it stays on your PC.
   - As with any website, the site sees your internet address and the time when you send; that is soon after you leave a zone.
 - **Epic tracker**: a second overlay listing the Epic 1.0 quest items for the zone you are in,
   your classes first (read from `/who`), with a ✓ on items you have. "Have" comes from the
   game's inventory export (type `/outputfile inventory` in game) plus what you looted, merged, destroyed or handed in since.
   Right-click for all zones, only your classes, hiding collected items, or picking classes.
-  Checklist from the [EQ Legends wiki](https://eqlwiki.com/Epic_1.0_Checklist_by_Zones).
+  The checklist comes from EQL Lookup.
 - **Database > NPC tab**: every mob you killed and item you looted, by zone and version of the zone (open world, instance,
   dungeon crawl, raid; Solo / Group; difficulty): pick the zone, then its version with the buttons beside the name. It fills itself while you play, and keeps what it has when the log
   is deleted.
   - **Mobs & items**: pick a mob on the left to see what it dropped on the right, with icons and drops per kill. Icon numbers
-    come from the game's loot filter file (`userdata\LF_*.ini`) for items you set a filter on, else from the
-    [EQ Legends wiki](https://eqlwiki.com) (`tools/build_icons.py` rebuilds that list). Each mob has its
+    come from the game's loot filter file (`userdata\LF_*.ini`) for items you set a filter on, else from
+    EQL Lookup. Each mob has its
     level (from `/con`), kills, and in how many visits it was there. A named is one `/con`
     calls "a rare creature", or a proper name that dies at most 3 times a visit.
     The log never states HP, so it is worked out: the damage a mob took until it died, damage shields included, less what
@@ -165,32 +165,32 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
     once completed; tag one you left early yourself.
   - Saved in `.eq-log-parser.db` in your user folder.
 - **Item reader** (Overlays → Item reader, test version): puts a see-through frame over the game. Drag an item window into it
-  and hold still: about three seconds later its stats are saved and compared with the wiki and [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev).
-  Green = saved, same as both; gold = saved, but new or different, with what each of them says. From +1 on the item window
-  counts as right, because both sites only work a + out by a formula: gold then means a stat is missing on one side, or a number is too far off for the formula. An exaltation from another item is named: its
+  and hold still: about three seconds later its stats are saved and compared with [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev).
+  Green = saved, the same there; gold = saved, but new or different, with what the site says. From +1 on the item window
+  counts as right, because the site only works a + out by a formula: gold then means a stat is missing on one side, or a number is too far off for the formula. An exaltation from another item is named: its
   effect is not the item's own; red = not saved, with the reason. Leave the window's top and "Size:" line in view and only
-  one item window in the frame. Click the Lore tab to save that text too. What you read is under **Database > Items**, filter **Items I read**;
-  **New data** leaves only those where the wiki or EQL Lookup has other numbers, or none. It looks at that part of the
+  one item window in the frame. Click the Lore tab to save that text too. What you read is under **Database > My items**, filter **Items I read**;
+  **New data** leaves only those where EQL Lookup has other numbers, or none. It looks at that part of the
   screen only while the frame is open, uses the text recognition built into Windows, and sends only the item's name, to get its
   page from EQL Lookup.
 - **Database > My items tab**: what you hold, looted, saved with `/say ground` or read with the item reader. Every other item, and
   the drops, vendors, quests and recipes, are on [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev).
-  - Search by name, effect, mob or zone; filter by slot, class, and what you hold, looted or read; click a column to sort (best first).
+  - Search by name, spell or zone; filter by slot, class, and what you hold, looted or read; click a column to sort (best first).
   - An item shows where yours is, what you looted it from, where you found it on the ground, and what its item window said.
   - **Stats and + slider**: from the item's EQL Lookup page, starting at your own +. At a + you read with the item reader, it shows the
-    numbers of your item window instead. Picking an item sends its name to the site; without a connection you see the app's own numbers.
+    numbers of your item window instead. Picking an item sends its name to the site; without a connection you see what you read yourself.
   - **Open on EQL Lookup** opens its page at the + of the slider.
   - Double-click an item in the NPC or Quests tab to open it here; one that is not yours opens on EQL Lookup.
-- **Database > Quests tab + quest tracker**: the quests you track. Every quest is on [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev).
-  - **My quests**: about 180 quests with a checklist, and the ones you completed. Progress is saved per character; click a step to
-    check it off (every class's Epic 1.0, the Crusader's Tests and the Plane of Sky tests included; for tests you pick which one
-    you're doing). The tracked quest is first, then those for your classes. Class epics have an **Epic items** page too.
+- **Database > Quests tab + quest tracker**: every quest of [EQL Lookup](https://eql-lookup.eqllogparser.workers.dev); the ones you track become checklists.
+  - **My quests** lists the quests you track and the ones you completed. **Find any quest** searches all of them by name, zone, NPC or item; pick one to see its steps,
+    then press **Track**. You can track several. Click a step to tick it off; progress is saved per character. For the Plane of Sky tests you
+    pick which one you're doing. Class epics have an **Epic items** page too.
+  - Your PC keeps a copy of each quest you track, so those work without the site. When the site's page gets better, the copy does too, and ticks stay with their steps.
   - **Quests in my zone** and **Quests for my classes** open the site's quest list for where you are now (quests that start there or
     send you there), or with the quests that name one of your classes.
   - Steps that tell you to say something have a button that copies the `/say ...`, to paste in the game's chat.
-  - A quest without a checklist opens on EQL Lookup. Right-click one under **Items you hold** to mark it as completed.
-  - **Track in overlay** puts a quest in the quest tracker overlay, which shows either the current and next step or the
-    full walkthrough. The tracked quest stays on top of the list.
+  - **Show in overlay** picks the one the quest tracker overlay shows, either its current and next step or the full walkthrough. It stays on top of the list.
+  - Coming from v0.11 or older: quests you finished stay completed; those you had ticked some steps of by hand are tracked from their first step, as the site's steps are others.
   - With the game's exports (`/outputfile achievements` and `/outputfile faction` in game) a quest also shows its
     achievement (done quests turn green) and the faction standing it needs, checked against yours.
   - **Items you hold**: the items in your `/outputfile inventory` export (plus loot since) that a quest's page names, and
@@ -198,18 +198,17 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
     "Hand in" = the page says to give it; "Mentioned" = named for any other reason, so check the page first.
     The buttons show only what is worn, in your bags, in the bank, the shared bank or on a key ring, and each item says
     which bag it is in. The epic tracker and quest steps say it too. It is as old as your last `/outputfile inventory`.
-  - `tools/build_catalog.py` rebuilds the quest list, `tools/build_quests.py` the epic walkthroughs and `tools/build_items.py` the items
-    (from the [EQ Legends wiki](https://eqlwiki.com), CC BY-NC-SA 4.0, must stay free). Quest alerts, the item reader, sharing and
-    the EQL Lookup site use them. The app itself never contacts the wiki.
-- **Links to EQL Lookup**: items, quests, NPCs and factions open there in your browser. The first one you open also fetches the site's list
-  of pages, to find the right address. What the site has no page for (Velious) opens on the wiki.
-- **Epic items and waypoints**: epic steps that hand you an item you already hold (inventory
-  export + loot since) check themselves off once; uncheck one and it stays unchecked. Each
+- **EQL Lookup**: everything the app knows about items, NPCs, quests and factions comes from that site, in the site's own structure, and stays in memory only
+  while the app is open. At the start it fetches the site's lists (about 1 MB), then a page when you pick something. On your PC are only the quests you track and
+  what your own game said: kills, loot, factions, items you read, spots. Without a connection those still work, and the app tries the site again every minute.
+  Items, quests, NPCs and factions also open there in your browser; what the site has no page for (Velious) opens on the wiki.
+- **Epic items and waypoints**: steps that hand you an item you already hold (inventory
+  export + loot since) check themselves off once; uncheck one and it stays unchecked. Not for items that many mobs drop or vendors sell. Each
   epic has an **Epic items** page with how many you hold against how many you need. Items another
   epic also needs show in orange, with that epic and the combined count. Steps wrap to fit and
   show the icons of the items they hand you (items are listed with icons too). Steps and items show a
-  `/way` waypoint from the wiki (mob locations, ground spawns, coordinates in the step);
-  click its waypoint button to copy it (the step is not checked off), or right-click the quest tracker. `tools/build_locs.py` rebuilds them.
+  `/way` waypoint where the site has one;
+  click its waypoint button to copy it (the step is not checked off), or right-click the quest tracker.
 - **Fights** hold several mobs: one ends 10 s after the last mob dies (30 s of quiet if
   nothing dies). **Sessions** end after 30 min idle or a new login.
 - **Live**: follows the log while you play, updating every second. The next start reads on from where it stopped, not the whole log
@@ -232,6 +231,7 @@ Windows SmartScreen may warn on first run because the exe is unsigned: **More in
 
 ## Files
 
+- Quests you track: `%USERPROFILE%\.eq-log-parser-quests.json`
 - Settings: `%USERPROFILE%\.eq-log-parser.json` (overlay layout, tiles; add
   `"log_level": "DEBUG"` for more detail)
 - Update check: at startup (and every 6 h while open) the app asks GitHub for the newest
@@ -241,4 +241,6 @@ Windows SmartScreen may warn on first run because the exe is unsigned: **More in
 - App log (**App logs** button): `%LOCALAPPDATA%\EQ Log Parser\logs\app.log` for the exe,
   `logs\app.log` from source. The status bar at the bottom shows an error count when errors occur; click it to open the folder.
 
-Self-tests: `py -3.13 eqlog.py`, `py -3.13 link.py`, `py -3.13 share.py` and `py -3.13 mobdb.py` (each prints `ok`).
+Self-tests: `py -3.13 eqlog.py`, `py -3.13 link.py`, `py -3.13 share.py` and so on, as in `build.bat` (each prints `ok`).
+They need no connection: `tools/site_sample.json` has the few pages of EQL Lookup they use (`py -3.13 tools/site_sample.py` renews it; facts adapted from the
+[EQ Legends wiki](https://eqlwiki.com), CC BY-NC-SA 4.0).

@@ -629,7 +629,7 @@ class EpicOverlay(Overlay):
         self.hide_have = cfg.get('hide_have', False)
         self.classes = cfg.get('classes')            # None = automatic (from /who); else list of class names
         self.class_icon = lambda name: ''            # set by the app: class name -> PhotoImage or ''
-        self.item_icon = lambda icon_id: ''          # set by the app: icon number -> PhotoImage or ''
+        self.item_icon = lambda name, size: ''       # set by the app: item name -> PhotoImage or ''
         self.marks = cfg.get('marks', {})            # character -> {item key: True/False}, set by clicking a row
         self._rows = []                              # (y0, y1, item key, has it) of rows drawn, for clicks
         self.c.bind('<ButtonRelease-1>', self._release)
@@ -723,7 +723,8 @@ class EpicOverlay(Overlay):
         else:
             marks = self.marks.get(d.get('char', ''), {})
             have = (set(d.get('have', set())) | {k for k, v in marks.items() if v}) - {k for k, v in marks.items() if not v}
-            rows = epic.checklist(zone, mine, have, self.all_zones)
+            from lookup import data
+            rows = epic.checklist(data().epics, zone, mine, have, self.all_zones)
             if self.mine_only:
                 rows = [r for r in rows if r['mine']]
             counted = [r for r in rows if r['mine']] or rows
@@ -738,7 +739,7 @@ class EpicOverlay(Overlay):
             y += 3
             if not rows:
                 c.create_text(PAD + 2, y + 12, anchor='w', fill=DIM, font=FONT,
-                              text='Nothing left here.' if counted else 'No epic items in this zone.')
+                              text='Nothing left here.' if counted else 'No epic items in this zone.' if data() else 'EQL Lookup does not answer, trying again every minute.')
                 y += 26
             shown = rows[:self.LIMIT] if self.all_zones else rows
             for r in shown:
@@ -748,7 +749,7 @@ class EpicOverlay(Overlay):
                     c.create_text(PAD + 6, y + 16, text='✓', font=BIG, fill=XP_COLOR if r['key'] in marks else HEAL)
                 else:
                     c.create_oval(PAD + 1, y + 11, PAD + 11, y + 21, outline=ACCENT if r['mine'] else DIM, width=2)
-                img = epic.ICON.get(r['item']) and self.item_icon(epic.ICON[r['item']])
+                img = self.item_icon(r['item'], 24)
                 if img:
                     c.create_image(PAD + 31, y + 16, image=img)
                 else:
@@ -824,7 +825,8 @@ class QuestOverlay(Overlay):
         return (self.data or {}).get('char', '')
 
     def quest(self):
-        return self.progress.active(self.char, (self.data or {}).get('classes', []))
+        """Title of the quest shown, or None."""
+        return self.progress.active(self.char)
 
     def changed(self):
         self.follow = True
@@ -857,7 +859,6 @@ class QuestOverlay(Overlay):
             self.redraw()
 
     def _mark_now(self, on):
-        import quests
         name = self.quest()
         if on:
             now = self.progress.now_next(self.char, name)[1]
@@ -871,21 +872,19 @@ class QuestOverlay(Overlay):
         self.changed()
 
     def _menu(self, e):
-        import quests
         m = tk.Menu(self.top, tearoff=0)
         name, char = self.quest(), self.char
-        classes = (self.data or {}).get('classes', [])
         sub = tk.Menu(m, tearoff=0)
         for v, text in (('next', 'Current and next step'), ('full', 'Full walkthrough')):
             sub.add_command(label=text + ('  ✓' if self.mode == v else ''), command=lambda v=v: self._set(mode=v))
         m.add_cascade(label='Style', menu=sub)
         sub = tk.Menu(m, tearoff=0)
-        for q in self.progress.added(char) + sorted(quests.QUESTS, key=lambda q: q['class'] not in classes):
-            sub.add_command(label=('✓  ' if q['name'] == name else '     ') + q['name'],
-                            command=lambda n=q['name']: (self.progress.set_active(char, n), self.changed()))
-        m.add_cascade(label='Quest', menu=sub)
-        q = quests.BY_NAME[name]
-        if q['free']:
+        for t in self.progress.tracked(char):
+            sub.add_command(label=('✓  ' if t == name else '     ') + t, command=lambda t=t: (self.progress.set_active(char, t), self.changed()))
+        if name:
+            m.add_cascade(label='Quest', menu=sub)
+        q = name and self.progress.quest(name)
+        if q and q['free']:
             part = self.progress.focus(char, name)[0]
             done = self.progress.done(char, name)
             sub = tk.Menu(m, tearoff=0)
@@ -894,14 +893,14 @@ class QuestOverlay(Overlay):
                 sub.add_command(label=('✓  ' if pi == part else '     ') + f'{p["title"]}  ({n}/{len(p["steps"])})',
                                 command=lambda pi=pi: (self.progress.set_part(char, name, pi), self.changed()))
             m.add_cascade(label='Test', menu=sub)
-        now = self.progress.now_next(char, name)[1]
-        ways = [w for k in (now[0], str(now[1])) for w in quests.WAYS.get(name, {}).get(k, [])] if now else []
-        for t, cmd in ways[:4]:
-            m.add_command(label=f'Copy  {cmd}' + ('' if t == 'in the step' else f'   ({t})'),
-                          command=lambda cmd=cmd: self._copy_way(cmd))
-        m.add_command(label='Check off the current step', command=lambda: self._mark_now(True))
-        m.add_command(label='Undo the last step checked', command=lambda: self._mark_now(False))
-        m.add_separator()
+        if q:
+            now = self.progress.now_next(char, name)[1]
+            for cmd in now[2]['ways'][:6] if now else ():
+                m.add_command(label=f'Copy  {cmd}', command=lambda cmd=cmd: self._copy_way(cmd))
+            m.add_command(label='Check off the current step', command=lambda: self._mark_now(True))
+            m.add_command(label='Undo the last step checked', command=lambda: self._mark_now(False))
+        if name:
+            m.add_separator()
         sub = tk.Menu(m, tearoff=0)
         for a in (1.0, 0.85, 0.7, 0.55, 0.4):
             sub.add_command(label=f'{a:.0%}' + ('  ✓' if self.alpha == a else ''), command=lambda a=a: self._set(alpha=a))
@@ -915,7 +914,6 @@ class QuestOverlay(Overlay):
         return self.c.bbox(self.c.create_text(x, y, anchor='nw', width=max(40, w - x - PAD), text=text, **kw))[3]
 
     def redraw(self):
-        import quests
         c = self.c
         w, h = c.winfo_width(), c.winfo_height()
         if w < 100:
@@ -923,20 +921,24 @@ class QuestOverlay(Overlay):
         c.delete('all')
         self._rows = []
         name = self.quest()
-        q = quests.BY_NAME[name]
-        done = self.progress.done(self.char, name)
-        part, now, nxt = self.progress.now_next(self.char, name)
-        total = sum(len(p['steps']) for p in q['parts'])
-        y = HEAD + 4
-        if self.mode == 'next':
+        q = name and self.progress.quest(name)
+        y, done, total = HEAD + 4, (), 0
+        if q:
+            done = self.progress.done(self.char, name)
+            part, now, nxt = self.progress.now_next(self.char, name)
+            total = sum(len(p['steps']) for p in q['parts'])
+        if not q:
+            y = self._wrap(PAD + 4, y + 4, w, 'Getting its steps from EQL Lookup…' if name else
+                           'No quest tracked. In the app: Database → Quests, find one and press Track.', fill=DIM, font=FONT) + 6
+        elif self.mode == 'next':
             y = self._draw_next(q, part, now, nxt, w, self._draw_reqs(q, w, y))
         else:
             y = self._draw_full(q, part, now, done, w, h, y)
         # header last, so the scrolled list slides under it
         c.create_rectangle(0, 0, w, HEAD, fill=HEAD_BG, outline='')
-        r = c.create_text(w - PAD, HEAD / 2, anchor='e', font=BOLD, text=f'{len(done)}/{total}',
+        r = c.create_text(w - PAD, HEAD / 2, anchor='e', font=BOLD, text=f'{len(done)}/{total}' if q else '',
                           fill=HEAL if len(done) >= total else DIM)
-        c.create_text(PAD, HEAD / 2, anchor='w', text=clip('QUEST  ·  ' + name, c.bbox(r)[0] - PAD - 8),
+        c.create_text(PAD, HEAD / 2, anchor='w', text=clip('QUEST' + (f'  ·  {name}' if name else ''), (c.bbox(r) or (w - PAD,))[0] - PAD - 8),
                       fill=ACCENT, font=BOLD)
         if self.auto:
             if abs(h - (y + 4)) > 1:
@@ -950,7 +952,7 @@ class QuestOverlay(Overlay):
         import quests
         if not self.exports:
             return y
-        r = self.exports.requirements(q)
+        r = self.exports.requirements(q['name'])
         lines = []
         if r['achievements']:
             name, done, obj = next((a for a in r['achievements'] if a[1]), r['achievements'][0])
@@ -964,17 +966,16 @@ class QuestOverlay(Overlay):
             y = self._wrap(PAD + 4, y, w, text, fill=color, font=SMALL) + 2
         return y + (4 if lines else 0)
 
-    def _draw_bag(self, q, key, x, y, w):
+    def _draw_bag(self, q, key, step, x, y, w):
         """Under a step: its /way waypoints, what to say, and '🎒 You have: ...' when you hold its item (orange when another epic
         needs it too)."""
         import quests
-        for t, cmd in quests.WAYS.get(q['name'], {}).get(key, [])[:4]:
-            y = self._wrap(x, y - 2, w, ('💬 ' if cmd.startswith('/say') else '📍 ') + cmd + ('' if t == 'in the step' else f'  ·  {t}'), fill='#7fb2ff',
-                           font=SMALL) + 4
+        for cmd in step['ways'][:6]:
+            y = self._wrap(x, y - 2, w, ('💬 ' if cmd.startswith('/say') else '📍 ') + cmd, fill='#7fb2ff', font=SMALL) + 4
         held = self.bag.get(q['name'], {}).get(key)
         if not held:
             return y
-        short = any(h < total or others for _, h, _, total, others in held)
+        short = any(h and (h < total or others) for _, h, _, total, others in held)
         return self._wrap(x, y - 2, w, '🎒 ' + quests.bag_text(held, self.where), fill='#e0a84e' if short else HEAL, font=SMALL) + 4
 
     def _copy_way(self, cmd):
@@ -982,9 +983,8 @@ class QuestOverlay(Overlay):
         self.top.clipboard_append(cmd)
 
     def _draw_next(self, q, part, now, nxt, w, y):
-        import quests
         c = self.c
-        if self.exports and self.exports.requirements(q)['achieved']:
+        if self.exports and self.exports.requirements(q['name'])['achieved']:
             c.create_text(PAD + 4, y + 10, anchor='w', fill=HEAL, font=BOLD, text='Quest complete! (achievement)')
             return y + 26
         if q['free']:
@@ -996,7 +996,7 @@ class QuestOverlay(Overlay):
         for tag, step, color, font in (('NOW', now, FG, BOLD), ('NEXT', nxt, DIM, FONT)):
             if not step:
                 continue
-            key, pi, text, _ = step
+            key, pi, s = step
             top = y
             card = c.create_rectangle(0, 0, 0, 0, fill=CARD, outline='')   # sized once the text is laid out
             title = q['parts'][pi]['title']
@@ -1004,11 +1004,10 @@ class QuestOverlay(Overlay):
             c.create_text(PAD + 22, y + 9, anchor='w', text=clip(head, w - PAD - 30, 5),
                           fill=ACCENT if tag == 'NOW' else DIM, font=TINY)
             y += 16
-            up = quests.parent(q, key)
-            if up:
-                y = self._wrap(PAD + 22, y, w, '↳ ' + up, fill=DIM, font=SMALL) + 2
-            y = self._wrap(PAD + 22, y, w, text, fill=color, font=font) + 6
-            y = self._draw_bag(q, key, PAD + 22, y, w)
+            y = self._wrap(PAD + 22, y, w, s['text'], fill=color, font=font) + 6
+            for label, text in s['more'] if tag == 'NOW' else ():
+                y = self._wrap(PAD + 22, y - 2, w, (f'{label}: ' if label else '') + text, fill=DIM, font=SMALL) + 4
+            y = self._draw_bag(q, key, s, PAD + 22, y, w)
             c.coords(card, PAD / 2 + 2, top, w - PAD / 2 - 2, y)
             c.create_oval(PAD + 3, top + 4, PAD + 13, top + 14, outline=ACCENT if tag == 'NOW' else DIM, width=2)
             self._rows.append((top, y, key))
@@ -1028,15 +1027,15 @@ class QuestOverlay(Overlay):
             c.create_text(PAD + 2, y + 9, anchor='w', font=TINY, fill=ACCENT if chosen or not q['free'] else DIM,
                           text=clip(('▶ ' if chosen else '') + f'{title}  ·  {n}/{len(p["steps"])}', w - 2 * PAD, 5))
             y += 18
-            for si, (text, depth) in enumerate(p['steps']):
+            for si, s in enumerate(p['steps']):
                 key = f'{pi}.{si}'
                 is_done, is_now = key in done, bool(now and key == now[0])
-                x = PAD + 18 + 14 * depth
+                x = PAD + 18
                 top = y
                 card = c.create_rectangle(0, 0, 0, 0, fill=CARD if key == (now and now[0]) else '', outline='')
-                y = self._wrap(x, y + 3, w, text, font=BOLD if is_now else FONT,
+                y = self._wrap(x, y + 3, w, s['text'], font=BOLD if is_now else FONT,
                                fill=DIM if is_done else FG if is_now or not q['free'] or chosen else '#b8bcc6') + 3
-                y = self._draw_bag(q, key, x, y, w)
+                y = self._draw_bag(q, key, s, x, y, w)
                 if is_now:
                     c.coords(card, PAD / 2 + 2, top, w - PAD / 2 - 2, y)
                     c.create_rectangle(PAD / 2 + 2, top, PAD / 2 + 4, y, fill=ACCENT, outline='')

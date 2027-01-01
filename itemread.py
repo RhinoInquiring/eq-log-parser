@@ -1,5 +1,5 @@
 """Item reader: a see-through frame over the game. Drag an item window into it; its text is read with the text recognition built
-into Windows, checked, compared with the wiki and EQL Lookup, and saved. Looks at the screen only: nothing is clicked or read from
+into Windows, checked, compared with EQL Lookup, and saved. Looks at the screen only: nothing is clicked or read from
 the game, and only the item's name is sent, to ask EQL Lookup for its page."""
 import ctypes
 import difflib
@@ -20,7 +20,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
 import applog
 import itemtab
-import share
+import lookup
 from epic import CLASSES
 from mobdb import split_plus
 from overlay import ACCENT, BG, BOLD, DIM, FG, FONT, HEAD_BG, HEAL, load_cfg, save_cfg
@@ -418,7 +418,7 @@ def name_of(said, known):
         if alike(n) in same:
             return same[alike(n)], rank, True
     best = max(names, key=names.count)
-    if names.count(best) > len(names) / 2:   # read the same way nearly every time: an item the wiki does not have
+    if names.count(best) > len(names) / 2:   # read the same way nearly every time: an item the site does not have
         return best, rank, False
     hit = close(best.lower(), known, .85)
     if not hit:
@@ -521,7 +521,7 @@ def save(db, facts):
 def ask_site(facts):
     """Adds what EQL Lookup says about the item; nothing if it does not answer."""
     try:
-        facts['site'] = itemtab.site_stats(share.ask(itemtab.wiki_name(facts), share.settings().get('site', share.SITE))[1], facts['rank'], facts['amp'])
+        facts['site'] = itemtab.site_stats(lookup.item_page(itemtab.site_name(facts)), facts['rank'], facts['amp'])
     except (OSError, ValueError) as e:
         log.warning('EQL Lookup did not answer about %s: %s', facts['name'], e)
     return 'site' in facts
@@ -684,12 +684,12 @@ class Reader:
         return sum(d.histogram()[50:]) / max(1, d.width * d.height)
 
     def known(self):
-        """{lower case name: name} of every item on the wiki and in your own loot."""
+        """{lower case name: name} of every item on EQL Lookup and in your own loot."""
         out = {}
         if self.app.db:
             with self.app.lock:
                 out = {n.lower(): n for n in (split_plus(r[0])[0] for r in self.app.db.execute('SELECT DISTINCT item FROM loot'))}
-        return out | {i['name'].lower(): i['name'] for i in itemtab.items()}
+        return out | {i['name'].lower(): i['name'] for i in lookup.data().items}
 
     def read(self, im, spells, known):
         """In a thread of its own; look() picks up the result."""
@@ -786,14 +786,16 @@ if __name__ == '__main__':
     assert f['stats'] == {'WEIGHT': ('0.1', 0), 'AC': ('7', 0), 'HP': ('30', 0), 'MANA': ('30', 0), 'END': ('30', 0), 'INT': ('2', 0), 'WIS': ('2', 0), 'SV FIRE': ('10', 0)}, f
     assert (f['name'], f['rank'], f['amp'], f['class'], f['race'], f['slots'], f['size']) == ('Enshrouded Veil', 0, False, 'ALL', 'ALL', 'FACE', 'SMALL'), f
     assert f['effects'] == {'Focus': 'Summoning Efficiency III'} and f['flags'] == 'Lore Equipped, Attunable', f
-    assert itemtab.compare(f) == (False, 'END 30 (wiki 0)  ·  EQL Lookup not checked yet'), itemtab.compare(f)   # so it is: the wiki forgot it
+    lookup.sample()
+    veil_item = lookup.data().names['enshrouded veil']
+    at = lambda rank: itemtab.site_stats(lookup.item_page('Enshrouded Veil'), rank)
+    end = at(0).get('END', 0)
+    assert itemtab.compare(f) == (True, 'EQL Lookup not checked yet'), itemtab.compare(f)
     site = {k: float(v) for k, (v, _) in f['stats'].items()}
-    assert itemtab.compare({**f, 'site': site}) == (False, 'END 30 (wiki 0)  ·  Same as EQL Lookup')
-    assert itemtab.compare({**f, 'site': {**site, 'END': 0, 'AC': 8}})[1] == 'AC 7 (EQL Lookup 8), END 30 (wiki 0, EQL Lookup 0)'
-    assert itemtab.compare({**f, 'site': None})[1] == 'END 30 (wiki 0)  ·  No stats on EQL Lookup'
-    assert itemtab.compare({**f, 'stats': {**f['stats'], 'END': ('0', 0)}, 'site': {**site, 'END': 0}}) == (True, 'Same as the wiki and EQL Lookup')
-
-    assert itemtab.compare({'name': '10 Dose Blood of the Wolf', 'rank': 0, 'amp': False, 'stats': {'WEIGHT': ('0.4', 0)}, 'site': {'CHARGES': 10}}) == (True, 'Same as the wiki and EQL Lookup')   # the wiki's charges stand
+    assert itemtab.compare({**f, 'site': site}) == (True, 'Same as EQL Lookup')
+    assert itemtab.compare({**f, 'site': {**site, 'END': 0, 'AC': 8}}) == (False, 'AC 7 (EQL Lookup 8), END 30 (EQL Lookup 0)')
+    assert itemtab.compare({**f, 'site': None}) == (False, 'No stats on EQL Lookup')
+    assert itemtab.compare({'name': '10 Dose Blood of the Wolf', 'rank': 0, 'amp': False, 'stats': {'WEIGHT': ('0.4', 0)}, 'site': {'CHARGES': 10}}) == (True, 'Same as EQL Lookup')   # the site's charges stand
 
     bag = '''
 100 Backpack
@@ -810,21 +812,21 @@ if __name__ == '__main__':
 10 Container: CLOSED.'''
     g = understand([words(bag), words(bag.replace('80 3.0', '92 3.0')), words(bag.replace('Cap:|60 LARGE', 'cap:|60 LAROE'))], {'backpack': 'Backpack'}, spells)
     assert g['stats'] == {'WEIGHT': ('3.0', 0), 'WEIGHT REDUCTION': ('0', 0), 'CAPACITY': ('8', 0)} and (g['size'], g['holds']) == ('LARGE', 'LARGE'), g
-    assert itemtab.compare({**g, 'site': None})[1].startswith('Cannot be upgraded  ·  Same as the wiki'), itemtab.compare(g)
+    assert itemtab.compare({**g, 'site': None})[1].startswith('Cannot be upgraded  ·  No stats on'), itemtab.compare(g)
     # from +1 on the window is right, and the sites' formula is not a mistake; a stat they lack is
     hoop = {**f, 'rank': 2, 'amp': False, 'stats': {'AC': ('10', 0), 'WEIGHT': ('0.1', 0), 'HP': ('38', 0), 'MANA': ('36', 0), 'INT': ('4', 0), 'WIS': ('4', 0), 'SV FIRE': ('12', 0), 'SV VOID': ('2', 0)}}
-    hoop['site'] = itemtab.wiki_stats(hoop['name'], 2)
-    assert itemtab.compare(hoop) == (True, 'From the game: AC 10 (wiki 9, EQL Lookup 9), HP 38 (wiki 36, EQL Lookup 36)'), itemtab.compare(hoop)
+    hoop['site'] = at(2)
+    del hoop['site']['END']   # as if the site lacked it
+    assert itemtab.compare(hoop) == (True, 'From the game: AC 10 (EQL Lookup 9), HP 38 (EQL Lookup 36)'), itemtab.compare(hoop)
     assert itemtab.compare({**hoop, 'stats': {**hoop['stats'], 'END': ('36', 0)}})[0] is False
     assert itemtab.is_new(hoop) and itemtab.is_new({**hoop, 'name': 'Odd New Thing', 'site': None})
-    plain = {**f, 'stats': {k: v for k, v in f['stats'].items() if k != 'END'}}
-    assert not itemtab.is_new({**plain, 'site': None}) and not itemtab.is_new(plain) and itemtab.is_new({**plain, 'site': {}})
-    assert itemtab.compare({**hoop, 'stats': {**hoop['stats'], 'AC': ('6', 0)}})[1].startswith('AC 6 (wiki 9, EQL Lookup 9)  ·  From the game: HP 38')   # less than at +0
-    veil_item, read = itemtab.by_key()['enshrouded veil'][0], [(2, 0, 5.0, hoop)]
+    assert not itemtab.is_new(f) and not itemtab.is_new({**f, 'site': site}) and itemtab.is_new({**f, 'site': {}})
+    assert itemtab.compare({**hoop, 'stats': {**hoop['stats'], 'AC': ('6', 0)}})[1].startswith('AC 6 (EQL Lookup 9)  ·  From the game: HP 38')   # less than at +0
+    read = [(2, 0, 5.0, hoop)]
     tiles, rows = itemtab.best_panel(veil_item, read, 2, False)
-    assert {t[0]: t[1] for t in tiles} == {'AC': '10', 'WIS': '+4', 'INT': '+4', 'HP': '+38', 'MANA': '+36'}, tiles
-    assert dict(rows)['Resists'] == 'Fire +12  ·  Void +2' and [r[0] for r in rows] == [r[0] for r in itemtab.panel(veil_item['stats'], 2)[2]], rows
-    assert itemtab.best_panel(veil_item, read, 3, False) == itemtab.panel(veil_item['stats'], 3)[1:]   # not read at +3
+    assert {t[0]: t[1] for t in tiles if t[0] != 'END'} == {'AC': '10', 'WIS': '+4', 'INT': '+4', 'HP': '+38', 'MANA': '+36'}, tiles
+    assert dict(rows)['Resists'] == 'Fire +12  ·  Void +2' and [r[0] for r in rows] == [r[0] for r in itemtab.listed(veil_item, 2)[1]], rows
+    assert itemtab.best_panel(veil_item, read, 3, False) == itemtab.listed(veil_item, 3)   # not read at +3
     assert itemtab.numbers(veil_item, 2, False, read)['AC'] == 10
 
     girdle = {**hoop, 'exaltations': {'Focus': 'Bone-Clasped Girdle (Exaltation)', 'Click': 'Enshroudcd Vei1 (Exaltation)', 'Worn': 'Enshrouded Veil (Exaltation)'}}
@@ -833,7 +835,7 @@ if __name__ == '__main__':
     kids = itemtab.sections(None, reads=[(2, 0, 5.0, {**girdle, 'effects': {'Focus': 'Burning Affliction III', 'Click': 'Shrink'}})])[0][1][0][5]
     assert [k[1] for k in kids if 'effect' in k[0]] == ['Burning Affliction III  ·  added, from Bone-Clasped Girdle', 'Shrink'], kids
     claw = {'name': 'Claw of the Savage Spirit', 'rank': 0, 'amp': False, 'stats': {'STA': ('15', 0), 'HP': ('125', 0), 'DAMAGE': ('13', 0)}}
-    assert itemtab.wiki_name(claw).endswith('(Claw 2)') and itemtab.wiki_name(hoop) == hoop['name']
+    assert itemtab.site_name(claw).endswith('(Claw 2)') and itemtab.site_name(hoop) == hoop['name']
 
     def fails(*texts):
         try:
@@ -876,7 +878,7 @@ if __name__ == '__main__':
     assert told(line + '\n120 This item cannot be upgraded.')['fixed'] and told('')['fixed']
     f = told('10 Item Upgrade:|200 2\n10 Item Max Tier.|200 1')   # that Tier is not the item's own
     assert f['fixed'] and f['stats']['ITEM UPGRADE'] == ('2', 0) and f['stats']['ITEM MAX TIER'] == ('1', 0) and f['stats']['AC'] == ('7', 0), f
-    assert itemtab.fixed([(0, 0, 5.0, f)]) and itemtab.compare({**f, 'site': None})[1].startswith('Cannot be upgraded  ·  END 30')
+    assert itemtab.fixed([(0, 0, 5.0, f)]) and itemtab.compare({**f, 'site': None})[1].startswith('Cannot be upgraded  ·  No stats on')
     assert itemtab.sections(None, reads=[(0, 0, 5.0, f)])[0][1][0][0].startswith('Cannot be upgraded  ·')
     f = understand([words(veil.replace('Class: ALL', 'Class: None').replace('Race: A1 1', 'Race: None').replace('60 Face\n', ''))] * 3, known, spells)
     assert (f['class'], f['race'], f['slots']) == ('NONE', 'NONE', ''), f

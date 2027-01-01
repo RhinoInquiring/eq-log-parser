@@ -1,63 +1,20 @@
-"""Quests tab pages 'My quests' (those with a checklist, and those you completed) and 'Items you hold' (what in your inventory
-export is named on a quest's page). All quests are on EQL Lookup. Facts come from quest_catalog.py."""
+"""Quests tab pages 'My quests' (the ones you track or completed; a search finds every other) and 'Items you hold' (what in your inventory
+export is named on a quest's page). What the quests are comes from EQL Lookup: see lookup.Data."""
 import re
 import tkinter as tk
 import webbrowser
 from datetime import datetime
 from tkinter import ttk
-from urllib.parse import quote
 
 from dbtab import fill
-from epic import CLASSES, PLACES, item_key, where_text, zone_key
-from lookup import SITE, open_page, open_quests
-from quest_catalog import CATALOG
+from epic import CLASSES, PLACES, item_key, where_text
+from lookup import data, open_page, open_quests, row, site
 
-WIKI = 'https://eqlwiki.com/'
 ACCENT, GOOD = '#e0a84e', '#4fbf6a'
-# other names the wiki has for a zone -> the game's (as zone_key writes them); a city's bare name = each of its zones
-ZONE_ALIASES = {
-    'kelethin': 'greater faydark', 'crushbone': 'clan crushbone', 'kerra island': 'kerra isle', 'thurgadin': 'city of thurgadin', 'charasis': 'howling stones',
-    'qeynos aqueducts': 'qeynos aqueduct system', 'neriak commons': 'neriak - commons', 'old sebilis': 'ruins of sebilis',
-    'neriak foreign quarter': 'neriak - foreign quarter', 'mistmoore castle': 'castle of mistmoore', 'unrest': 'estate of unrest',
-    'northern karana': 'northern plains of karana', 'north karana': 'northern plains of karana',
-    'southern karana': 'southern plains of karana', 'west karana': 'western plains of karana',
-    'eastern karana': 'eastern plains of karana', "beholder's maze": 'gorge of king xorbb', 'dalnir': 'crypt of dalnir',
-    'clan runnyeye': 'liberated citadel of runnyeye', 'runnyeye citadel': 'liberated citadel of runnyeye',
-    'cazic thule': 'temple of cazic-thule', 'west cabilis': 'cabilis', 'cabilis west': 'cabilis', 'highpass': 'highpass hold',
-    'commonlands': 'east commonlands', 'burning wood': 'burning woods', 'wakening lands': 'wakening land',
-    'northern ro': 'northern desert of ro', 'south ro': 'southern desert of ro', "solusek's eye (sol a)": "solusek's eye",
-    'qeynos': 'south qeynos|north qeynos', 'freeport': 'north freeport|west freeport|east freeport',
-    'felwithe': 'northern felwithe|southern felwithe', 'kaladim': 'northern kaladim|south kaladim',
-    'neriak': 'neriak - commons|neriak - foreign quarter|neriak - third gate',
-}
-
-
-def zone_keys(names):
-    """Keys of the zones in 'Halas, West Karana', the same for the wiki's and the game's names."""
-    keys = (zone_key(z).removeprefix('reinforced ') for z in re.split(r', ?| \| | and | or ', names) if z)
-    return {k for z in keys for k in ZONE_ALIASES.get(z, z).split('|')}
-
-
-BY_TITLE = {q['name']: q for q in CATALOG}
-USES = {}   # item key -> [(quest, how many you hand in, 0 = only mentioned)]
-for _q in CATALOG:
-    for _name, _n in _q['items'].items():
-        USES.setdefault(item_key(_name), []).append((_q, _n))
-    _q['at'] = zone_keys(_q['zone']) | zone_keys(_q['zones'])   # where it starts and where it sends you
-    _q['text'] = '\n'.join([_q['name'], _q['zone'], _q['giver'], *_q['reward'], *_q['items']]).lower()
-
-
-def url(title):
-    return WIKI + quote(title.replace(' ', '_'))
-
-
-def say(phrase):
-    """The command to paste in chat for what you tell an NPC."""
-    return f'/say {phrase}'
 
 
 def can_do(q, classes):
-    """No classes given, or none stated on the wiki, counts as yes."""
+    """No classes given, or none stated on the site, counts as yes."""
     return not classes or not q['classes'] or any(c in q['classes'] for c in classes)
 
 
@@ -82,7 +39,7 @@ def held_rows(counts):
     """[(item name, held, [(quest, hand in)])] for each held item a quest names: items of few quests first, so
     Bone Chips and Water Flasks end up at the bottom."""
     rows = []
-    for key, uses in USES.items():
+    for key, uses in data().uses.items():
         if counts.get(key):
             rows.append((item_name(key), counts[key], uses))
     return sorted(rows, key=lambda r: (len(r[2]), r[0].lower()))
@@ -91,11 +48,11 @@ def held_rows(counts):
 def recent_loot(sessions, limit=30):
     """[(item key, when)] of the items you looted and kept that a quest names, newest first, each item once.
     sessions = Parser.sessions, oldest first."""
-    out = {}
+    out, uses = {}, data().uses
     for s in reversed(sessions):
         for t, item, _, _, kept in reversed(s.loot):
             key = item_key(item)
-            if kept and key in USES and key not in out:
+            if kept and key in uses and key not in out:
                 out[key] = t
                 if len(out) == limit:
                     return list(out.items())
@@ -103,11 +60,11 @@ def recent_loot(sessions, limit=30):
 
 
 def item_name(key):
-    return next(n for n in USES[key][0][0]['items'] if item_key(n) == key)
+    return next(n for n in data().uses[key][0][0]['items'] if item_key(n) == key)
 
 
 def open_list(kind):
-    webbrowser.open(f'{SITE}/{kind}')
+    webbrowser.open(f'{site()}/{kind}')
 
 
 def when(t, now=None):
@@ -121,7 +78,7 @@ def use(n):
 
 class CatalogPages:
     """Adds both pages to the Quests tab's notebook. The Quests tab puts its walkthrough pages in self.pages;
-    status(quest title) -> None without a checklist, else {'done', 'total', 'achieved', 'tracked'}; on_show()
+    status(quest title) -> None if you do not track it, else {'done', 'total', 'tracked': in the overlay?}; on_show()
     is called when the quest shown changes. Call refresh() once those pages are there."""
 
     def __init__(self, nb, make_tree, status, on_show):
@@ -129,7 +86,9 @@ class CatalogPages:
         self.classes, self.counts, self.icon = [], {}, lambda item: ''   # icon is set by the app
         self.where, self.places = {}, None   # item key -> {(place, spot): how many}; what the place buttons were drawn for
         self.open_item = lambda name: None   # shows it in the My items tab; set by the app
-        self.open_quest = lambda title: None   # its checklist, or its page on EQL Lookup; set by the app
+        self.open_quest = lambda title: None   # shows it in My quests; set by the app
+        self.page_of = lambda title: None   # your copy of a tracked quest's page; set by the app
+        self.tracked = self.marked = lambda: ()   # titles of the quests you track, and of those you marked as completed; set by the Quests tab
         self.completed = lambda title: ''   # how we know a quest is finished, or ''; set by the Quests tab
         self.complete = lambda title: None   # marks it as completed, or takes the mark off; set by the Quests tab
         self.loot, self.item = [], None   # recent_loot(); key of the item whose quests are shown
@@ -143,7 +102,7 @@ class CatalogPages:
         self.nb.add(page, text='My quests')
         bar = ttk.Frame(page)
         bar.pack(fill='x', pady=(0, 6))
-        ttk.Label(bar, text='Search').pack(side='left', padx=(0, 6))
+        ttk.Label(bar, text='Find any quest').pack(side='left', padx=(0, 6))
         self.text = tk.StringVar()
         ttk.Entry(bar, textvariable=self.text, width=26).pack(side='left')
         ttk.Button(bar, text='All quests on EQL Lookup', command=lambda: open_list('quests')).pack(side='left', padx=(10, 0))
@@ -175,7 +134,7 @@ class CatalogPages:
         self.site.pack(side='left')
         self.reqs = ttk.Frame(right)   # filled by the Quests tab: achievements and faction needs, checked against yours
         self.reqs.pack(fill='x', pady=(0, 6))
-        self.no_steps = ttk.Label(right, style='Status.TLabel', text='It has no checklist here: its page on EQL Lookup says how it goes.')
+        self.note_steps = ttk.Label(right, style='Status.TLabel')   # instead of the steps
         self.pages = ttk.Notebook(right)
         self.pages.pack(fill='both', expand=True)
 
@@ -244,9 +203,10 @@ class CatalogPages:
         self.fill_quests()
         rows = held_rows(self.counts)
         self.note.config(text=(
-            f'{len(rows)} items you hold are named on a quest\'s page on the wiki. Orange = your classes can do it. '
+            f'{len(rows)} items you hold are named on a quest\'s page on EQL Lookup. Orange = your classes can do it. '
             'Green = you completed it. Double-click a quest or an item to open it. "Mentioned" can also mean a key, a reward of an earlier step or advice: '
-            'check its page before you hand it in or sell it.') if self.counts else
+            'check its page before you hand it in or sell it.') if self.counts and data() else
+            'EQL Lookup does not answer, trying again every minute: what quests use is not known without it.' if self.counts else
             'Type /outputfile inventory in game to see which of your items quests use.')
         self.fill_bag()
         self.fill_recent()
@@ -267,30 +227,34 @@ class CatalogPages:
 
     def fill_quests(self):
         self._later = None
-        words = self.text.get().lower().split()
+        words, every = self.text.get().lower().split(), data().quests
         found, st, over = [], {}, set()
-        for q in CATALOG:
-            n = q['name']
+        mine = {*self.tracked(), *self.marked()}
+        for n in every.keys() | mine:
             s, done = self.status(n), self.completed(n)
-            if (s or done) and all(w in q['text'] for w in words):
+            q = every.get(n) or (row(page, '') if (page := self.page_of(n)) else {
+                'name': n, 'text': n.lower(), 'zone': '', 'level': 0, 'classes': [], 'who': '', 'items': {}})   # without the site, or one it does not have
+            if (words or s or done) and all(w in q['text'] for w in words):
                 found.append(q)
                 st[n] = s
                 if done:
                     over.add(n)
         held = {q['name']: len(held_items(q, self.counts)) for q in found}
-        part = {n: 2 if n in over else s['done'] / s['total'] for n, s in st.items()}
+        part = {n: 2 if n in over else s['done'] / max(1, s['total']) if s else -1 for n, s in st.items()}
+        found.sort(key=lambda q: q['name'].lower())
         found.sort(key={'held': lambda q: held[q['name']], 'steps': lambda q: part[q['name']], 'level': lambda q: q['level']}.get(
             self.order, lambda q: q[self.order].lower()), reverse=self.reverse)
-        # on top whatever the column sorted by: the tracked quest, then quests for your classes
-        found.sort(key=lambda q: (not (st[q['name']] and st[q['name']]['tracked']), not can_do(q, self.classes), class_rank(q, self.classes)))
+        # on top whatever the column sorted by: the quest in the overlay, the others you track, then quests for your classes
+        found.sort(key=lambda q: (not (st[q['name']] and st[q['name']]['tracked']), not st[q['name']], not can_do(q, self.classes), class_rank(q, self.classes)))
         rows = []
         for q in found:
             s = st[q['name']]
-            tag = 'complete' if q['name'] in over else 'tracked' if s['tracked'] else 'started' if s['done'] else ''
+            tag = 'complete' if q['name'] in over else '' if not s else 'tracked' if s['tracked'] else 'started'
             rows.append((q['name'], '', ('▶ ' if s and s['tracked'] else '') + q['name'], (
-                q['level'] or '', q['zone'], held[q['name']] or '', '✓ done' if q['name'] in over else f'{s["done"]}/{s["total"]}'), tag))
+                q['level'] or '', q['zone'], held[q['name']] or '', '✓ done' if q['name'] in over else f'{s["done"]}/{s["total"] or "?"}' if s else ''), tag))
         fill(self.quests, rows)
-        self.count.config(text=f'{len(found)} quests with a checklist or completed by you' + (', your classes first' if self.classes else ''))
+        self.count.config(text=f'{len(found)} quests found' if words else f'{sum(bool(s) for s in st.values())} tracked, {len(over)} completed' if found else
+                          'No quest tracked yet: find one, then press Track')
         if found and not self.quests.selection():
             self.quests.selection_set(found[0]['name'])
         self.show()
@@ -300,12 +264,15 @@ class CatalogPages:
 
     def open(self, title):
         """Show one quest in 'My quests', whatever was searched for. False if it is not there."""
-        self.text.set('')
+        if self.status(title) or self.completed(title):
+            self.text.set('')
+        elif title in data().quests:
+            self.text.set(title)
+        else:
+            return False
         if self._later:
             self.page.after_cancel(self._later)
         self.fill_quests()
-        if not self.quests.exists(title):
-            return False
         self.quests.selection_set(title)
         self.quests.see(title)
         self.nb.select(self.page)
@@ -314,15 +281,19 @@ class CatalogPages:
 
     def show(self):
         self.shown = self.picked()
-        self.on_show()
-        self.title.config(text=self.shown or 'No quest matches')
+        self.title.config(text=self.shown or ('No quest matches' if self.text.get().strip() else 'Find a quest and press Track'))
         self.site.config(state='normal' if self.shown else 'disabled')
-        self.no_steps.pack_forget()
+        self.on_show()
+
+    def say(self, text):
+        """A line in place of the steps, '' for the steps."""
+        self.note_steps.pack_forget()
         self.pages.pack_forget()
-        if self.shown and self.status(self.shown):
-            self.pages.pack(fill='both', expand=True)
+        if text:
+            self.note_steps.config(text=text)
+            self.note_steps.pack(anchor='w', pady=8)
         elif self.shown:
-            self.no_steps.pack(anchor='w', pady=8)
+            self.pages.pack(fill='both', expand=True)
 
     # ---- items you hold ----
     def fill_bag(self):
@@ -347,7 +318,7 @@ class CatalogPages:
 
     def fill_recent(self):
         """The loot you still hold; what you are reading on the right stays when something new drops."""
-        fill(self.recent, [(k, '', item_name(k), (self.counts[k], len(USES[k]), when(t)), 'item')
+        fill(self.recent, [(k, '', item_name(k), (self.counts[k], len(data().uses[k]), when(t)), 'item')
                            for k, t in self.loot if self.counts.get(k)], self.icon)
 
     def pick_item(self, tv, other):
@@ -358,34 +329,31 @@ class CatalogPages:
             self.show_uses()
 
     def show_uses(self):
-        self.uses.heading('#0', text=f'Quests: {item_name(self.item)}' if self.item in USES else 'Quests that name it')
-        uses = sorted(USES.get(self.item, ()), key=lambda u: (not can_do(u[0], self.classes), not u[1], u[0]['name'].lower()))
+        self.uses.heading('#0', text=f'Quests: {item_name(self.item)}' if self.item in data().uses else 'Quests that name it')
+        uses = sorted(data().uses.get(self.item, ()), key=lambda u: (not can_do(u[0], self.classes), not u[1], u[0]['name'].lower()))
         fill(self.uses, [(q['name'], '', q['name'], (use(n), q['level'] or '', q['zone'], q['who'] or ', '.join(q['classes'])),
                           'complete' if self.completed(q['name']) else 'mine' if self.classes and can_do(q, self.classes) else '') for q, n in uses])
 
 
 if __name__ == '__main__':
-    assert len(BY_TITLE) == len(CATALOG) > 800
-    q = BY_TITLE['Honey Mead for Trumpy']
+    import lookup
+    assert held_rows({'bone chips': 9}) == [] == recent_loot([])   # the site did not answer yet
+    d = lookup.sample()
+    q = d.quests['Honey Mead for Trumpy']
     assert q['items'] == {'Honey Mead': 4} and use(4) == 'Hand in ×4' and use(1) == 'Hand in' and use(0) == 'Mentioned'
-    sky = BY_TITLE['Bard Plane of Sky Tests']
-    assert can_do(sky, ['Bard']) and not can_do(sky, ['Monk']) and held_items(sky, {'wind rune meda': 1}) and not held_items(sky, {'torch': 1})
-    rows = held_rows({'bone chips': 9, 'undead dragon sinew': 1, 'no such item': 1})
-    assert [r[:2] for r in rows] == [('Undead Dragon Sinew', 1), ('Bone Chips', 9)] and len(rows[1][2]) > 5
+    sky = d.quests['Monk Plane of Sky Tests']
+    assert can_do(sky, ['Monk']) and not can_do(sky, ['Bard']) and held_items(sky, {'wind rune caza': 1}) and not held_items(sky, {'torch': 1})
+    rows = held_rows({'bone chips': 9, 'fleshbound tome': 1, 'no such item': 1})
+    assert [r[:2] for r in rows] == [('Fleshbound Tome', 1), ('Bone Chips', 9)] and len(rows[1][2]) > 1, rows
     at = {'bone chips': {('Bags', 'Bag 1'): 2, ('Bank', 'Bank 1'): 4, ('Bank', 'Bank 3'): 5}, 'pearl': {('Worn', 'Worn'): 1}}
     assert held_in(at, 'Bank') == {'bone chips': 9} and held_in(at, 'Worn') == {'pearl': 1} and not held_in(at, 'Key ring')
-    assert [class_rank(sky, c) for c in (['Bard'], ['Bard', 'Monk'], ['Monk'], [])] == [0, 0, 2, 2] and class_rank(q, ['Bard']) == 2
-    assert class_rank(BY_TITLE['The Torrid Corruptor'], ['Paladin']) == 1   # Paladin, Shadowknight
-    assert not any(class_rank(x, ['Warrior']) < 2 for x in CATALOG if x['who'].lower().startswith('all except'))
-    assert zone_keys('Kelethin') == zone_keys('The Greater Faydark') and zone_keys('West Karana') == zone_keys('The Western Plains of Karana')
-    assert zone_keys('Halas, The Feerrott') == {'halas', 'feerrott'} and zone_keys('Kaladim') > zone_keys('South Kaladim')
+    assert [class_rank(sky, c) for c in (['Monk'], ['Bard', 'Monk'], ['Bard'], [])] == [0, 0, 2, 2] and class_rank(q, ['Bard']) == 2
     class S:
         def __init__(self, *loot): self.loot = loot
-    old, new = S((1, 'Puppet Strings', 'x', 1, True), (2, 'Bone Chips', 'x', 2, True)), S((3, 'Pearl', 'x', 1, False), (4, 'No Such', 'x', 1, True),
-                                                                               (5, 'Undead Dragon Sinew +2', 'x', 1, True), (6, 'Bone Chips', 'x', 1, True))
-    assert recent_loot([old, new]) == [('bone chips', 6), ('undead dragon sinew', 5), ('puppet strings', 1)]   # sold / no quest: left out
+    old, new = S((1, 'Fleshbound Tome', 'x', 1, True), (2, 'Bone Chips', 'x', 2, True)), S((3, 'Pearl', 'x', 1, False), (4, 'No Such', 'x', 1, True),
+                                                                               (5, 'Honey Mead +2', 'x', 1, True), (6, 'Bone Chips', 'x', 1, True))
+    assert recent_loot([old, new]) == [('bone chips', 6), ('honey mead', 5), ('fleshbound tome', 1)]   # sold / no quest: left out
     assert recent_loot([old, new], 1) == [('bone chips', 6)]
     day = datetime(2026, 12, 22, 21, 5)
     assert when(day.timestamp(), day) == '21:05' and when(day.timestamp(), datetime(2026, 12, 23)) == 'Dec 22'
-    assert url("Unsar's Glory") == "https://eqlwiki.com/Unsar%27s_Glory"
     print('ok')

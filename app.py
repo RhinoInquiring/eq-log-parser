@@ -421,7 +421,8 @@ class App:
     def __init__(self, root, path):
         self.root, self.parser, self.stop, self.overlay, self.icons = root, None, None, None, None
         self.epic, self.inventory, self.custom, self.quest_ov = None, None, None, None
-        self.progress = quests.Progress()
+        self.progress, self.site_there = quests.Progress(), False
+        threading.Thread(target=lookup.keep_loading, daemon=True).start()
         self.lock = threading.Lock()
         self.timer_ov = self.boss_ov = self.alerts_win = self.quest_al = self.item_reader = None
         self.quest_seen = deque(maxlen=20)   # questalert.watch() of new lines, for poll_alerts
@@ -519,7 +520,6 @@ class App:
         data.add(self.quest_tab.frame, text='Quests')
         self.item_tab = itemtab.ItemTab(data, make_tree, self.lock, self.quest_tab.copy_way)
         data.add(self.item_tab.frame, text='My items')
-        self.item_tab.ask = lambda name: share.ask(name, share.settings().get('site', share.SITE))[1]
         self.db_tab.copy = self.quest_tab.copy_way
         self.db_tab.open_item = self.quest_tab.catalog.open_item = self.open_item
         self.quest_tab.catalog.open_quest = self.open_quest
@@ -756,13 +756,11 @@ class App:
             if kind == 'ground':
                 note = 'Now type /loc where it lies to save the spot.' if self.recorder else 'Not saved: the mob database is off, see the log.'
                 for item in questalert.linked(name)[:al.MAX]:
-                    al.alert(kind, item, [], note=note + ('' if itemtab.known(item) else ' The wiki has no item of this name: check the spelling.'))
+                    al.alert(kind, item, [], note=note + ('' if itemtab.known(item) or not lookup.data() else ' EQL Lookup has no item of this name: check the spelling.'))
                 continue
             classes = [epic.CLASSES[a] for a in self.parser.classes if a in epic.CLASSES]
             counts, char = self.bag_counts()[0], os.path.basename(self.path)[6:-4]
-            tracked = self.progress.active(char, classes)
-            how = {'classes': classes, 'skip': al.skip, 'common': al.common,
-                   'first': next((t for t in catalog.BY_TITLE if quests.TITLES.get(t, t) == tracked), None)}
+            how = {'classes': classes, 'skip': al.skip, 'common': al.common, 'first': self.progress.active(char)}
             if kind in ('lookup', 'placed', 'site'):
                 own, ground, note, reads = {}, {}, None, {}
                 if self.recorder:
@@ -773,13 +771,13 @@ class App:
                     continue
                 if kind == 'placed':
                     name, a, b = name
-                    kind, note = 'ground', f'Saved at {a:.0f}, {b:.0f}. No quest on the wiki names it.'
+                    kind, note = 'ground', f'Saved at {a:.0f}, {b:.0f}. ' + ('No quest on EQL Lookup names it.' if lookup.data() else '')
                 for item in questalert.linked(name)[:al.MAX]:
                     al.alert(kind, item, questalert.lookup_rows(item, counts, classes, how['first']), source=questalert.sources(
-                        item, own.get(epic.item_key(item), {}).get('src', {}), self.current_zone(),
+                        own.get(epic.item_key(item), {}).get('src', {}), self.current_zone(),
                         ground.get(epic.item_key(item), {}).get('spots', ())), note=note)
                     if kind == 'lookup':
-                        threading.Thread(target=self.ask_site, args=(item, share.settings().get('site', share.SITE)), daemon=True).start()
+                        threading.Thread(target=self.ask_site, args=(item,), daemon=True).start()
                 continue
             if kind == 'item':
                 rows = questalert.item_rows(name, counts, **how)
@@ -793,10 +791,10 @@ class App:
         if al:
             al.tick()
 
-    def ask_site(self, item, site):
+    def ask_site(self, item):
         """In a thread: what EQL Lookup has about an item, for quest_alerts()."""
         try:
-            page = share.ask(mobdb.split_plus(item)[0], site)[1]
+            page = lookup.item_page(mobdb.split_plus(item)[0])
         except (OSError, ValueError) as e:
             log.warning('EQL Lookup did not answer about %s: %s', item, e)
             page = False
@@ -805,8 +803,8 @@ class App:
     def site_answer(self, al, item, page, own, ground, reads):
         key, (name, rank) = epic.item_key(item), mobdb.split_plus(item)
         read = next((facts for r, _, _, facts in reads.get(key, ()) if r == rank and facts['name'].lower() == name.lower()), None)
-        al.answer(item, questalert.sources(item, own.get(key, {}).get('src', {}), self.current_zone(), ground.get(key, {}).get('spots', ()), page['drops'] if page else ()),
-                  'EQL Lookup did not answer.' if page is False else itemtab.looked_up(name, min(rank, itemtab.TOP), page, read))
+        al.answer(item, questalert.sources(own.get(key, {}).get('src', {}), self.current_zone(), ground.get(key, {}).get('spots', ()), page or None),
+                  'EQL Lookup did not answer.' if page is False else itemtab.looked_up(min(rank, itemtab.TOP), page, read))
 
     # ---- respawn timers and alerts ----
     def toggle_reader(self):
@@ -1062,8 +1060,8 @@ class App:
             lookup.open_page('item', mobdb.split_plus(name)[0])
 
     def open_quest(self, title):
-        """Show a quest's checklist, or its page on EQL Lookup if it has none (then False)."""
-        if not self.quest_tab.status(title):
+        """Show a quest in the Quests tab; its page in the browser if EQL Lookup has none or did not answer (then False)."""
+        if title not in lookup.data().quests and not self.quest_tab.status(title):
             lookup.open_page('quest', title)
             return False
         self.sections.select(self.data_tabs)
@@ -1110,7 +1108,7 @@ class App:
         self.bank.px = self.bank_px()
         self.bank.start(game_dir) if self.bank_on.get() and bankui.usable(game_dir) else self.bank.halt()
         self.icons = Icons(game_dir)
-        self.quest_tab.item_icon = self.icons.item_icon
+        self.quest_tab.icon = self.icons.item_named
         self.quest_tab.catalog.icon = self.icons.item_named
         self.db_tab.icon, self.db_tab.item_id = self.icons.item_named, self.icons.item_id
         self.item_tab.icon, self.item_tab.stamp = self.icons.item_named, None
@@ -1232,12 +1230,8 @@ class App:
 
     @staticmethod
     def warm(icons):
-        """Worker thread: the spell icons, then the wiki data of the Items and Factions tabs, so they open at once."""
+        """Worker thread: the spell icons, so the tabs open at once."""
         icons.load_spells()
-        try:
-            itemtab.by_key(), itemtab.rewards(), factions.wiki(), questalert.index()
-        except Exception:
-            log.exception('Cannot read the wiki data ahead')
 
     def save_db(self, rec):
         """Commit what the recorder added (under the lock). Returns it, or None once the database fails."""
@@ -1835,7 +1829,7 @@ class App:
                 self.overlay.me, self.overlay.icon = p.me, self.icons.get
                 self.overlay.update(ov)
             if self.epic:
-                self.epic.class_icon, self.epic.item_icon = self.icons.class_icon, self.icons.item_icon
+                self.epic.class_icon, self.epic.item_icon = self.icons.class_icon, self.icons.item_named
                 self.epic.update(ep)
             if self.timer_ov:
                 self.timer_ov.update(td)
@@ -1849,9 +1843,13 @@ class App:
             self.update_factions(fac, now)
             qd['exports'] = self.exports.stamp   # redraw the overlay when they change
             counts, names, where, best = self.bag_counts()
-            stamp = (self.inventory.mtime, sum(counts.values()), len(counts), len(p.bag))
+            stamp = (self.inventory.mtime, sum(counts.values()), len(counts), len(p.bag), bool(lookup.data()),
+                     *((t, id(self.progress.page(t))) for t in self.progress.tracked(qd['char'])))
+            if lookup.data() and not self.site_there:
+                self.site_there = True
+                self.quest_tab.renew()
             if stamp != getattr(self, '_bag_stamp', None):
-                self._bag_stamp, self.bag = stamp, quests.bags(counts, names)
+                self._bag_stamp, self.bag = stamp, quests.bags(self.progress.quests(qd['char']), counts, lookup.data().epics)
                 self.progress.mark_held(qd['char'], self.bag)
             qd['bag'] = stamp
             self.quest_tab.set_char(qd['char'], qd['classes'], self.exports, self.bag, counts, stamp, where)

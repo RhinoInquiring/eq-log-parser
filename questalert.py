@@ -4,20 +4,18 @@ import re
 import time
 import tkinter as tk
 import webbrowser
-from functools import cache
 
 import catalog
-import itemtab
 from alerts import SOUNDS, play
 from dbtab import lookup_url
 from eqlog import RE_LOOT
 from epic import item_key, plain_name
 from itemtab import linked
-from lookup import open_page
+from lookup import data, open_page, plain, zone_keys
+from quests import COMMON
 from mobdb import RE_CON, RE_GROUND, RE_LOOKUP, clean
 from overlay import (ACCENT, BG, BOLD, CARD, DIM, FG, FONT, HEAD, HEAD_BG, HEAL, LINE_DIM, PAD, SMALL, Overlay, clip)
 
-COMMON = 10      # an item that more kinds of mob drop than this (Bone Chips, Star Ruby) says nothing about the mob
 QUIET = 600      # s before the same mob is shown again
 ASK = 30         # s a question stays, at least
 STARTS, DROPS, STEP, LOOT, GIVES, NAMED = 'starts', 'drops', 'step', 'loot', 'gives', 'named'
@@ -37,66 +35,27 @@ def watch(msg):
     return None
 
 
-def people(giver):
-    """'Shakrn Meadowgreen, Ulan Meadowgreen' -> both; without the '(loc: ...)' some pages have."""
-    names = re.sub(r'\s*\(?\bloc\b.*$', '', giver, flags=re.I).split(',')
-    return [clean(n).lower() for n in names if n.strip()]
-
-
-@cache
-def index():
-    """(lower-case mob -> [(zone keys or None, item)], lower-case NPC -> [quest it starts], item key -> kinds of mob that drop it).
-    Takes a moment: the app calls it ahead in a worker thread."""
-    drops, givers, kinds = {}, {}, {}
-    for i in itemtab.items():
-        kinds[i['key']] = kinds.get(i['key'], set()) | {d[1].lower() for d in i['drops']}
-        if any(n for _, n in catalog.USES.get(i['key'], ())):
-            for zone, mob, *_ in i['drops']:
-                drops.setdefault(clean(mob).lower(), []).append((catalog.zone_keys(zone) if zone else None, i['name']))
-    for q in catalog.CATALOG:
-        for who in people(q['giver']):
-            givers.setdefault(who, []).append(q)
-    return drops, givers, {k: len(v) for k, v in kinds.items()}
-
-
-@cache
-def _steps():
-    """[(quest, [its steps], {names of the NPCs you say something to})]."""
-    return [(q, [s[0].replace('`', "'") for p in q['parts'] for s in p['steps']], {who.replace('`', "'").lower() for who, _ in q['say']})
-            for q in catalog.CATALOG if q['parts'] or q['say']]
-
-
-@cache
 def named_in(mob):
-    """[(quest, the first step that names this mob, '' if you only talk to it)]."""
-    name = mob.replace('`', "'")
-    bare = re.sub(r'^(an?|the) ', '', name, flags=re.I)
-    if ' ' in bare:
-        step = re.compile(rf'(?<![\w\']){re.escape(bare)}(?!\w)', re.I)
-    elif bare == name and name[:1].isupper():   # one word: a player can be called Deep, and there is a Timorous Deep
-        step = re.compile(rf'\b(?i:kill|slay|to|from|spawns?|find|hail|off|of|attack|give|or) {re.escape(bare)}(?!\w|\'| [A-Z])')
-    else:   # 'a skeleton' says nothing
-        step = re.compile(r'(?!)')
-    out = []
-    for q, steps, talk in _steps():
-        line = next((s for s in steps if step.search(s)), None)
-        if line or name.lower() in talk:
-            out.append((q, line or ''))
-    return out
+    """[(quest, the first step that names this mob, or what you do with it)]."""
+    name = mob.lower().replace('`', "'")
+    bare = re.sub(r'^(an?|the) ', '', name)
+    if bare != name and ' ' not in bare:   # 'a skeleton' says nothing
+        return []
+    return list({q['name']: (q, line) for q, line in reversed(data().named.get(bare, ()))}.values())[::-1]
 
 
 def _uses(item, counts, classes, skip, common):
     """[(quest, how many it needs)] an item is handed in for, without the quests you hold enough of it for."""
     key = item_key(item)
-    if not common and index()[2].get(key, 0) > COMMON:
+    if not common and data().kinds.get(key, 0) > COMMON:
         return []
     held = counts.get(key, 0)
-    return [(q, n) for q, n in catalog.USES.get(key, ()) if n and n > held and catalog.can_do(q, classes) and q['name'] not in skip]
+    return [(q, n) for q, n in data().uses.get(key, ()) if n and n > held and catalog.can_do(q, classes) and q['name'] not in skip]
 
 
 def _order(rows, classes, first):
     """Your tracked quest, then the ones for your classes."""
-    q = lambda r: catalog.BY_TITLE[r['quest']]
+    q = lambda r: data().quests[r['quest']]
     return sorted(rows, key=lambda r: (r['quest'] != first, not catalog.can_do(q(r), classes), catalog.class_rank(q(r), classes)))
 
 
@@ -104,14 +63,13 @@ def mob_rows(mob, zone, counts, classes=(), skip=(), own=(), common=False, first
     """[{'quest', 'kind', 'item', 'need', 'held', 'where'}] for a mob you /con. own = items your log says it dropped.
     others: quests of classes you do not have too, last and with 'for' = whose they are."""
     mine, classes = classes, () if others else classes
-    drops, givers, _ = index()
-    here, k, rows = catalog.zone_keys(zone or ''), mob.lower(), []
-    for q in givers.get(k, ()):
+    here, k, rows = zone_keys(zone or ''), plain(mob), []
+    for q in data().givers.get(k, ()):
         if catalog.can_do(q, classes) and q['name'] not in skip:
             rows.append({'quest': q['name'], 'kind': STARTS, 'item': '', 'need': 0, 'held': 0, 'where': ''})
-    items = {item_key(name): name for at, name in drops.get(k, ()) if not at or not here or at & here}
+    items = {item_key(name): name for at, name in data().drops.get(k, ()) if not at or not here or at & here}
     for name in own:
-        items.setdefault(item_key(name), catalog.item_name(item_key(name)) if item_key(name) in catalog.USES else name)
+        items.setdefault(item_key(name), catalog.item_name(item_key(name)) if item_key(name) in data().uses else name)
     for key, name in items.items():
         for q, n in _uses(name, counts, classes, skip, common):
             rows.append({'quest': q['name'], 'kind': DROPS, 'item': name, 'need': n, 'held': counts.get(key, 0), 'where': ''})
@@ -122,7 +80,7 @@ def mob_rows(mob, zone, counts, classes=(), skip=(), own=(), common=False, first
                 not trash or not here or here & q['at'] or 'various' in q['at']):
             rows.append({'quest': q['name'], 'kind': STEP, 'item': '', 'need': 0, 'held': 0, 'where': line})
     for r in rows:
-        if not catalog.can_do(q := catalog.BY_TITLE[r['quest']], mine):
+        if not catalog.can_do(q := data().quests[r['quest']], mine):
             r['for'] = q['who'] if len(q['who']) <= 24 else 'Other classes'
     return _order(rows, mine, first)
 
@@ -145,48 +103,38 @@ def lookup_rows(item, counts, classes=(), first=None):
     key, rows = item_key(item), {}
     row = lambda q, kind, n=0: rows.setdefault(q['name'], {'quest': q['name'], 'kind': kind, 'item': item, 'need': n,
                                                            'held': counts.get(key, 0), 'where': _where(q)})
-    for q, n in catalog.USES.get(key, ()):
+    for q, n in data().uses.get(key, ()):
         if n:
             row(q, LOOT, n)
-    for q in itemtab.rewards().get(key, ()):
+    for q in data().rewards.get(key, ()):
         row(q, GIVES)
-    for q, _ in catalog.USES.get(key, ()):
+    for q, _ in data().uses.get(key, ()):
         row(q, NAMED)
-    for title in (t for i in itemtab.by_key().get(key, ()) for t in i['quests'] if t in catalog.BY_TITLE):
-        row(catalog.BY_TITLE[title], NAMED)
     return sorted(_order(list(rows.values()), classes, first), key=lambda r: (LOOT, GIVES, NAMED).index(r['kind']))
 
 
-def sources(item, own=(), zone='', ground=(), site=()):
+def sources(own=(), zone='', ground=(), page=None):
     """(heading, [(who, the rest)]): the mobs that drop an item, the ones you got it from first, then the ones in your zone;
     without any, where else it comes from. own = {(mob, zone): times} from your log.
-    ground = [(zone, a, b, times)] you saved with /say ground: they come first. site = the drops on the item's EQL Lookup page."""
+    ground = [(zone, a, b, times)] you saved with /say ground: they come first. page = the item's page on EQL Lookup, once it came."""
     if ground:
-        head, rest = sources(item, own, zone, site=site)
+        head, rest = sources(own, zone, page=page)
         return 'Found', [('On the ground', f'{a:.0f}, {b:.0f}  ·  {at}') for at, a, b, _ in ground] + [
             (who, x) if head == 'Dropped by' else (f'{head}: {who}', x) for who, x in rest]
-    of, here = itemtab.by_key().get(item_key(item), ()), catalog.zone_keys(zone or '')
-    rows = []   # [mob, zone, level, how rare, times you got it]
-    for at, mob, lvl, rare, _ in (d for i in of for d in i['drops']):
-        if [mob, at] not in [r[:2] for r in rows]:
-            rows.append([mob, at, lvl, rare, 0])
-    listed = lambda mob, at: next((r for r in rows if clean(r[0]).lower() == clean(mob).lower() and (
-        not r[1] or not at or catalog.zone_keys(r[1]) & catalog.zone_keys(at))), None)
-    for mob, _, at, lvl, rare, *_ in site:
-        if not listed(mob, at[0]):
-            rows.append([mob, at[0], lvl, '  ·  '.join(x for x in (rare, 'only on EQL Lookup') if x), 0])
+    page, here = page or {}, zone_keys(zone or '')
+    rows = [[mob, at[0] if at else '', lvl, rare, 0] for mob, _, at, lvl, rare, *_ in page.get('drops', ())]   # [mob, zone, level, how rare, times you got it]
     for (mob, at), n in dict(own).items():
-        hit = listed(mob, at)
+        hit = next((r for r in rows if plain(r[0]) == plain(mob) and (not r[1] or not at or zone_keys(r[1]) & zone_keys(at))), None)
         if hit:
             hit[4] += n
         elif mob:
             rows.append([clean(mob), at, '', '', n])
-    rows.sort(key=lambda r: (-r[4], not (here and here & catalog.zone_keys(r[1]))))
+    rows.sort(key=lambda r: (-r[4], not (here and here & zone_keys(r[1]))))
     if rows:
         return 'Dropped by', [(r[0][0].upper() + r[0][1:], '  ·  '.join(x for x in (
             f'you got {r[4]}' if r[4] else '', r[1], f'level {r[2]}' if r[2] else '', r[3]) if x)) for r in rows]
-    for head, found in (('Sold by', [(who, at) for i in of for at, who, _ in i['sold']]), ('Foraged in', [(at, '') for i in of for at in i['forage']]),
-                        ('Made with', [(skill, ', '.join(parts)) for i in of for skill, _, _, parts in i['made']])):
+    for head, found in (('Sold by', [(who, at[0] if at else '') for who, _, at, *_ in page.get('sold', ())]), ('Foraged in', [(at[0], '') for at in page.get('forage', ())]),
+                        ('Made with', [(skill, ', '.join(p[0] for p in parts)) for skill, _, _, parts in page.get('made', ())])):
         if found:
             return head, found
     return 'Dropped by', []
@@ -284,7 +232,7 @@ class QuestAlert(Overlay):
         name = name[0].upper() + name[1:]
         self._put({'key': (kind, name), 'title': {'mob': name, 'item': f'Looted: {name}', 'lookup': f'Lookup: {name}',
                                                              'ground': f'Ground: {name}'}[kind],
-                       'links': links, 'source': source, 'note': note or f'No quest on the wiki names {name}.', 'max': self.MAX_LOOKUP if asked else self.MAX_ROWS, 'rows': rows, 'until': now + self.seconds})
+                       'links': links, 'source': source, 'note': note or (f'No quest on EQL Lookup names {name}.' if data() else 'EQL Lookup does not answer, so its quests are not known.'), 'max': self.MAX_LOOKUP if asked else self.MAX_ROWS, 'rows': rows, 'until': now + self.seconds})
         play(self.sound)
 
     def answer(self, name, source, stats):
@@ -423,7 +371,7 @@ class QuestAlert(Overlay):
 
     def _draw_source(self, head, found, w, y):
         c = self.c
-        for i, (who, rest) in enumerate(found[:self.MAX_FROM] or [('nothing the wiki or your log knows of', '')]):
+        for i, (who, rest) in enumerate(found[:self.MAX_FROM] or [('nothing EQL Lookup or your log knows of', '')]):
             if not i:
                 c.create_text(PAD + 2, y + 8, anchor='w', text=head, fill=DIM, font=SMALL)
             t = c.create_text(PAD + 70, y + 8, anchor='w', text=clip(who, w - PAD - 74, 6), fill=FG if found else DIM, font=SMALL)
@@ -492,39 +440,40 @@ if __name__ == '__main__':
     assert watch('A gnoll regards you indifferently -- You could probably win this fight. (Lvl: 28)') == ('mob', 'a gnoll')
     assert watch("--You have looted a Rat Ear from a rat's corpse.--") == ('item', 'Rat Ear')
     assert watch("You looted a Rat Ear from a rat's corpse and sold it for 2 copper.") is None and watch("Hero says, 'hi'") is None
-    assert people('Shakrn Meadowgreen, Ulan Meadowgreen') == ['shakrn meadowgreen', 'ulan meadowgreen']
-    assert people('Marlyn McMerin Loc: -3813, 1668, -102') == people('Marlyn McMerin (loc: 59, 350)') == ['marlyn mcmerin']
-    drops, givers, kinds = index()
-    assert len(drops) > 2000 and len(givers) > 600 and kinds['bone chips'] > COMMON
+    import lookup
+    assert mob_rows('Drusella Sathir', 'Halas', {}) == [] == lookup_rows('Bone Chips', {})   # the site did not answer yet
+    lookup.sample()
     SEB, KEY = 'The Ruins of Sebilis 4 (Refined)', "Sebilis and Veeshan's Peak Key Quest"
-    zone = next(z for z, i in drops['drusella sathir'] if i == 'Blackened Crystal Heart')
+    zone = next(z for z, i in data().drops['drusella sathir'] if i == 'Blackened Crystal Heart')
     got = [(r['quest'], r['kind'], r['item']) for r in mob_rows('Drusella Sathir', next(iter(zone)), {})]
     assert (KEY, DROPS, 'Blackened Crystal Heart') in got, got
     assert not any(r['item'] == 'Blackened Crystal Heart' for r in mob_rows('Drusella Sathir', next(iter(zone)), {'blackened crystal heart': 1}))   # you have it
     assert KEY not in [r['quest'] for r in mob_rows('Drusella Sathir', next(iter(zone)), {}, skip=[KEY])]
     assert not [r for r in mob_rows('Drusella Sathir', 'Halas', {}) if r['kind'] == DROPS]   # a mob of that name in another zone
     assert mob_rows('Drusella Sathir', next(iter(zone)), {}, first=KEY)[0]['quest'] == KEY
-    assert mob_rows('skeletal champion', SEB, {}) == [] != mob_rows('skeletal champion', SEB, {}, common=True)
+    bones = lambda **how: [r for r in mob_rows('a made up mob', SEB, {}, own=['Bone Chips', 'Rusty Dagger'], **how) if r['item']]
+    assert bones() == [] != bones(common=True)
     # named in a step, without starting the quest or dropping a thing for it
     got = mob_rows('Natasha Whitewater', 'Timorous Deep', {}, ['Cleric'])
     assert [(r['quest'], r['kind']) for r in got] == [('Cleric Epic Quest', STEP)] and 'Natasha' in text(got[0]) and 'for' not in got[0], got
     assert mob_rows('Natasha Whitewater', 'Timorous Deep', {}, ['Monk']) == []
     assert text(mob_rows('Natasha Whitewater', 'Timorous Deep', {}, ['Monk'], others=True)[0]).startswith('Cleric  ·  ')
-    assert named_in('Deep') == named_in('Galen') == [] == mob_rows('a skeleton', SEB, {})
+    assert named_in('Galen') == named_in('a deep') == [] == mob_rows('a skeleton', SEB, {})
     assert mob_rows('Basher Nanrum', 'Grobb', {})[0]['kind'] == STARTS
-    assert [r['item'] for r in mob_rows('a made up mob', SEB, {}, own=['Left Goblin Ear'])] and mob_rows('a made up mob', SEB, {}, own=['Rusty Dagger']) == []
-    ear = next(n for q, n in catalog.USES['left goblin ear'] if n)
+    ear = next(n for q, n in data().uses['left goblin ear'] if n)
+    assert [r['item'] for r in mob_rows('a made up mob', SEB, {}, own=['Left Goblin Ear'])]
     assert item_rows('Left Goblin Ear', {'left goblin ear': ear}) and not item_rows('Left Goblin Ear', {'left goblin ear': ear + 1})   # up to the last one needed
     assert item_rows('Bone Chips', {'bone chips': 1}) == [] and item_rows('Rusty Dagger', {}) == []
-    head, found = sources('Spirit Wracked Urn', {}, 'Howling Stones')
+    urn = lookup.item_page('Spirit Wracked Urn')
+    head, found = sources({}, 'Howling Stones', page=urn)
     assert head == 'Dropped by' and ('Drusella Sathir', True) in [(w, 'Howling Stones' in r) for w, r in found], found
     n = len(found)
-    more = [['drusella sathir', 's', ['Howling Stones', 'howling-stones'], '60', '', None], ['a new mob', 's', ['Halas', 'halas'], '9', 'Rare', None]]
-    assert sources('Spirit Wracked Urn', {}, 'Howling Stones', site=more)[1] == found + [('A new mob', 'Halas  ·  level 9  ·  Rare  ·  only on EQL Lookup')]
-    head, found = sources('Spirit Wracked Urn', {('*Drusella Sathir', 'Howling Stones'): 2, ('a made up mob', 'Halas'): 1}, 'Halas')
+    head, found = sources({('*Drusella Sathir', 'Howling Stones'): 2, ('a made up mob', 'Halas'): 1}, 'Halas', page=urn)
     assert found[0][0] == 'Drusella Sathir' and found[0][1].startswith('you got 2') and found[1] == ('A made up mob', 'you got 1  ·  Halas') and len(found) == n + 1
-    assert sources('Some Made Up Thing') == ('Dropped by', [])
-    assert {sources(i['name'])[0] for i in itemtab.items()} == {'Dropped by', 'Sold by', 'Foraged in', 'Made with'}
+    assert sources() == ('Dropped by', []) and sources({('a rat', 'Halas'): 1}) == ('Dropped by', [('A rat', 'you got 1  ·  Halas')])
+    assert sources(page={'drops': [], 'sold': [['Klok', 'klok', ['Cabilis', 'cabilis'], None]]}) == ('Sold by', [('Klok', 'Cabilis')])
+    assert sources(page={'forage': [['Halas', 'halas']]}) == ('Foraged in', [('Halas', '')])
+    assert sources(page={'made': [['Baking', 9, 'Oven', [['Flour', 'flour'], ['Egg', 'egg']]]]}) == ('Made with', [('Baking', 'Flour, Egg')])
     r = {'quest': 'Q', 'kind': LOOT, 'item': 'Ear', 'need': 4, 'held': 2, 'where': 'to Bosec, Hold'}
     assert text(r) == 'you have 2 of 4  ·  Hand in to Bosec, Hold' and text({**r, 'held': 4}).startswith('you have enough')
     assert text({**r, 'over': True}) == '✓ Completed  ·  you have 2 of 4  ·  Hand in to Bosec, Hold'
@@ -532,13 +481,13 @@ if __name__ == '__main__':
     assert watch("You say, 'lookup Helm of Rile +5'") == watch("You say, 'Lookup: Helm of Rile +5 '") == ('lookup', 'Helm of Rile +5')
     assert watch("Galen says, 'lookup Rat Ear'") is watch("You say, 'look up there'") is watch("You say, 'lookup'") is None
     assert watch("You say, 'ground Rat Ear'") == ('ground', 'Rat Ear') and watch("You say, 'ground'") is None
-    head, found = sources('Spirit Wracked Urn', ground=[('Halas', 143.9, -513.7, 1)])
+    head, found = sources(ground=[('Halas', 143.9, -513.7, 1)], page=urn)
     assert head == 'Found' and found[0] == ('On the ground', '144, -514  ·  Halas') and ('Drusella Sathir' in [w for w, _ in found])
-    assert sources('Some Made Up Thing', ground=[('Halas', 1, 2, 1)]) == ('Found', [('On the ground', '1, 2  ·  Halas')])
+    assert sources(ground=[('Halas', 1, 2, 1)]) == ('Found', [('On the ground', '1, 2  ·  Halas')])
     assert linked('Left Goblin Ear +2') == ['Left Goblin Ear +2'] and linked('please Bone Chips, Left Goblin Ear') == ['Bone Chips', 'Left Goblin Ear']
     assert linked('Some Made Up Thing') == ['Some Made Up Thing'] and lookup_rows('Some Made Up Thing', {}) == []
     got = lookup_rows('Bone Chips', {}, ['Monk'])
-    assert len(got) >= 9 and got[0]['kind'] == LOOT and got[-1]['kind'] == NAMED and len({r['quest'] for r in got}) == len(got)
+    assert len(got) == 2 and got[0]['kind'] == LOOT and len({r['quest'] for r in got}) == len(got)
     assert ('A Job for Nanrum', GIVES) in [(r['quest'], r['kind']) for r in lookup_rows('Hematite', {})]
     assert name_pages('item', 'Helm of Rile +5')[1][1] == lookup_url('Allakhazam', 'Helm of Rile') and name_pages('npc', 'a gnoll')[1][1] == lookup_url('Allakhazam', 'gnoll')
     assert pages('Bone Chips (Kaladim)')[1][1] == lookup_url('Allakhazam', 'Bone Chips')
@@ -562,8 +511,8 @@ if __name__ == '__main__':
     for i in range(5):   # newer alerts do not push it out
         al.alert('lookup', f'Thing {i}', [])
     assert [a['key'][1] for a in al.shown] == ['Thing 4', 'Thing 3', 'Thing 2', 'a fen rat'], al.shown
-    al.answer('thing 4', ('Dropped by', []), 'Stats on EQL Lookup: same as the wiki')
-    assert any('same as the wiki' in al.c.itemcget(i, 'text') for i in al.c.find_all() if al.c.type(i) == 'text')
+    al.answer('thing 4', ('Dropped by', []), 'Same as EQL Lookup')
+    assert any('Same as EQL Lookup' in al.c.itemcget(i, 'text') for i in al.c.find_all() if al.c.type(i) == 'text')
     al.answer('Gone', None, 'x')   # its alert went away: nothing happens
     al.shown = al.shown[-1:]
     al.redraw()

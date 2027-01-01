@@ -1,20 +1,52 @@
-"""Opens pages of EQL Lookup (eql-lookup.eqllogparser.workers.dev) in the browser: items, quests, NPCs and factions.
+"""What EverQuest Legends has (items, NPCs, quests, factions, zones): all of it comes from EQL Lookup (eql-lookup.eqllogparser.workers.dev), in the
+site's own structure, and none of it is saved here but the quests you track (quests.py).
 
-The first page you open fetches the site's list of pages, once per run; no name is sent for that. Your browser then opens the page."""
+index.json (a short row per page, for its search) and quests.json (every quest without its walkthrough) are fetched once per run: see Data.
+Everything else is one page at a time from /api/<kind>/<address>: page(). Also opens the site's pages in the browser."""
+import gzip
 import json
 import re
 import threading
 import unicodedata
+import urllib.error
 import urllib.request
 import webbrowser
+from collections import defaultdict
 from functools import lru_cache
-from urllib.parse import quote_plus, urlencode
+from urllib.parse import quote, quote_plus, urlencode
 
 from applog import log
+from epic import CLASSES, item_key, zone_key
+from link import _NoRedirect
 from overlay import load_cfg
 
 SITE = 'https://eql-lookup.eqllogparser.workers.dev'   # "share": {"site": "http://localhost:8788"} in the settings file: another one, for tests
+WIKI = 'https://eqlwiki.com/'
 KINDS = {'item': ('items', 10), 'npc': ('mobs', 7), 'quest': ('quests', 5), 'faction': ('factions', 5)}   # its list, and where a row has its address if that is not slug(name)
+RETRY = 60   # seconds until the next try when the site does not answer
+# other names a zone goes by -> the game's (as zone_key writes them); a city's bare name = each of its zones
+ZONE_ALIASES = {
+    'kelethin': 'greater faydark', 'crushbone': 'clan crushbone', 'kerra island': 'kerra isle', 'thurgadin': 'city of thurgadin', 'charasis': 'howling stones',
+    'qeynos aqueducts': 'qeynos aqueduct system', 'neriak commons': 'neriak - commons', 'old sebilis': 'ruins of sebilis',
+    'neriak foreign quarter': 'neriak - foreign quarter', 'mistmoore castle': 'castle of mistmoore', 'unrest': 'estate of unrest',
+    'northern karana': 'northern plains of karana', 'north karana': 'northern plains of karana',
+    'southern karana': 'southern plains of karana', 'west karana': 'western plains of karana',
+    'eastern karana': 'eastern plains of karana', "beholder's maze": 'gorge of king xorbb', 'dalnir': 'crypt of dalnir',
+    'clan runnyeye': 'liberated citadel of runnyeye', 'runnyeye citadel': 'liberated citadel of runnyeye',
+    'cazic thule': 'temple of cazic-thule', 'west cabilis': 'cabilis', 'cabilis west': 'cabilis', 'highpass': 'highpass hold',
+    'commonlands': 'east commonlands', 'burning wood': 'burning woods', 'wakening lands': 'wakening land',
+    'northern ro': 'northern desert of ro', 'south ro': 'southern desert of ro', "solusek's eye (sol a)": "solusek's eye",
+    'qeynos': 'south qeynos|north qeynos', 'freeport': 'north freeport|west freeport|east freeport',
+    'felwithe': 'northern felwithe|southern felwithe', 'kaladim': 'northern kaladim|south kaladim',
+    'neriak': 'neriak - commons|neriak - foreign quarter|neriak - third gate',
+}
+
+
+@lru_cache(4096)
+def zone_keys(names):
+    """Keys of the zones in 'Halas, West Karana', the same for the site's and the game's names."""
+    keys = (zone_key(z).removeprefix('reinforced ') for z in re.split(r', ?| \| | and | or ', names) if z)
+    return frozenset(k for z in keys for k in ZONE_ALIASES.get(z, z).split('|'))
 
 
 def slug(name):
@@ -27,6 +59,176 @@ def plain(name):
     return name.lower().replace('`', "'").lstrip('*').strip()
 
 
+# ---- what the site answers ----
+def site():
+    return load_cfg().get('share', {}).get('site', SITE)
+
+
+def fetch(address, limit=1 << 25):
+    """The JSON at an address. OSError or ValueError if the site does not answer with one. Takes a moment: call it from a thread."""
+    ask = urllib.request.Request(address, headers={'User-Agent': 'eq-log-parser', 'Accept-Encoding': 'gzip'})
+    with urllib.request.build_opener(_NoRedirect).open(ask, timeout=10) as a:
+        body = a.read(limit)
+        return json.loads(gzip.decompress(body) if a.headers.get('Content-Encoding') == 'gzip' else body)
+
+
+@lru_cache(500)
+def _page(at, kind, address):
+    try:
+        got = fetch(f'{at}/api/{kind}/{quote(address)}')
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    if not isinstance(got, dict) or 'name' not in got:
+        raise ValueError(f'not a page of a {kind}')
+    return got
+
+
+def page(kind, address):
+    """A page's facts as the site has them, None if it has no such page. Kept until the app closes. OSError or ValueError if the site does not
+    answer: that is not kept."""
+    return _page(site(), kind, address)
+
+
+def item_page(name):
+    """An item's page by its name, or None."""
+    row = data().names.get(name.lower())
+    for at in [row['slug']] if row else [slug(name) + n for n in ('', '-2', '-3')]:   # items whose names differ only in signs
+        found = page('item', at)
+        if found is None:
+            return None
+        if found['name'].lower() == name.lower():
+            return found
+    return None
+
+
+class Data:
+    """index.json and quests.json, looked up by name. Empty until the site answered."""
+
+    def __init__(self, index=None, quests=None):
+        self.index = index
+        self.items, self.by_key, self.names, self.icons = [], defaultdict(list), {}, {}   # by_key: item_key -> [item]; names: lower-case name -> item
+        self.npcs, self.factions, self.epics = {}, {}, []           # address -> (name, zone, level); address -> name; rows of the class epics' items
+        self.quests, self.uses, self.rewards = {}, {}, {}           # by title; item key -> [(quest, how many you hand in, 0 = only mentioned)]; item key -> [quest]
+        self.drops, self.givers, self.kinds, self.named = defaultdict(list), defaultdict(list), {}, defaultdict(list)   # for questalert.py
+        if not index:
+            return
+        zones, slots, classes, stats = [z[0] for z in index['zones']], index['slots'], [a for a, _ in index['classes']], index['stats']
+        for name, slot, cls, num, where, _, spells, icon, _, _, *own in index['items']:
+            i = {'name': name, 'key': item_key(name), 'slug': own[0] if own else slug(name), 'slots': [s for n, s in enumerate(slots) if slot >> n & 1],
+                 'classes': ['ALL'] if cls == 65535 else [c for n, c in enumerate(classes) if cls >> n & 1],
+                 'stats': {stats[int(n)]: v for n, v in num.items()},
+                 'text': '\n'.join([name, *(zones[z] for z in where), *(index['spells'][s][0] for s in spells)]).lower()}
+            self.items.append(i)
+            self.names[name.lower()] = i
+            if icon[:1] == 'i':
+                self.icons[name.lower()] = int(icon[1:])
+        for i in self.items:   # Bone Chips (Golin's) is not the Bone Chips you hold; Words of Collection (Azia) has no plain one
+            if i['name'].lower() != i['key'] and i['key'] in self.names:
+                i['key'] = i['name'].lower()
+            self.by_key[i['key']].append(i)
+        for name, zone, level, _, _, _, _, at in index['mobs']:
+            self.npcs[at] = name, zones[zone] if zone >= 0 else '', level
+        self.npc_names = {plain(n) for n, *_ in self.npcs.values()}
+        self.factions = {own[0] if own else slug(name): name for name, _, _, _, _, *own in index['factions']}
+        for name, _, level, _, cls, *own in index['quests']:
+            if q := quests['quests'].get(own[0] if own else slug(name)):
+                self._quest(row(q, own[0] if own else slug(name), [index['classes'][c][1] for c in cls], level))
+        for item, _, zone, cls, how, found in quests['epics']:
+            self.epics.append({'item': item, 'key': item_key(item), 'zone': zone, 'zkey': zone_key(zone), 'classes': cls, 'how': how, 'ways': [
+                (f'{who} · {at}' + (f' ({note})' if note else ''), f'/way {a}, {b}') for who, at, *p in found if p for a, b, note in [p]]})
+
+    def _quest(self, q):
+        self.quests[q['name']] = q
+        needs = {}
+        for name, n in q['items'].items():   # a page can write one item in two ways
+            needs[item_key(name)] = max(n, needs.get(item_key(name), 0))
+        for key, n in needs.items():
+            self.uses.setdefault(key, []).append((q, n))
+        for key in {item_key(r) for r in q['reward']}:
+            self.rewards.setdefault(key, []).append(q)
+        for at, has in q['from'].items():
+            if i := next((n for n, s, *_ in q['page']['items'] if s == at), None):
+                self.kinds[item_key(i)] = has['n']
+                if q['items'][i]:
+                    for who, _, zone, *_ in has['drops']:
+                        self._drop(who, zone, i)
+        for who in q['page']['givers']:
+            if who[2] != 'item':
+                self.givers[plain(who[0])].append(q)
+        lines = [text(line) for _, line in q['page']['steps']]
+        for role in ('talk', 'kill', 'other'):
+            for who, _, zone, items in q['page']['mobs'][role]:
+                for i, _ in items:
+                    if q['items'].get(i):
+                        self._drop(who, zone, i)
+                bare = re.sub(r'^(an?|the) ', '', plain(who))
+                line = next((x for x in lines if bare in plain(x)), '')
+                if not line and role == 'other':   # the page only mentions it somewhere
+                    continue
+                self.named[bare].append((q, line or {'talk': 'You talk to them for this quest', 'kill': 'You kill it for this quest'}[role]))
+
+    def _drop(self, who, zone, item):
+        found = zone_keys(zone[0]) if zone else None, item
+        if found not in self.drops[plain(who)]:
+            self.drops[plain(who)].append(found)
+
+    def __bool__(self):
+        return self.index is not None
+
+
+def text(line):
+    """A line of a quest page without its links and bold: '[[Ella|/npc/ella]]' -> 'Ella', '{{loc|1, 2}}' -> '(1, 2)'."""
+    line = re.sub(r'\[\[([^|\[\]]*)\|/[^\]]*\]\]', r'\1', line)
+    return re.sub(r"'{2,}", '', re.sub(r'\{\{loc\|([^}]*)\}\}', r'(\1)', line)).strip()
+
+
+def row(page, address, classes=None, level=0):
+    """What lists and alerts need of a quest's page. classes: else the ones 'who' names."""
+    zone, givers = (page['zone'] or [''])[0], ', '.join(g[0] for g in page['givers'])
+    q = {'name': page['name'], 'slug': address, 'zone': zone, 'giver': givers, 'who': page['who'], 'level': level,
+         'classes': [c for c in CLASSES.values() if c in page['who']] if classes is None else classes,
+         'reward': [r[0] for r in page['reward']], 'items': {i[0]: i[2] for i in page['items']}, 'from': page['from'],
+         'at': zone_keys(zone) | zone_keys(page['zones'] or ''), 'page': page}   # at: where it starts and where it sends you
+    q['text'] = '\n'.join([q['name'], zone, givers, *q['reward'], *q['items']]).lower()
+    return q
+
+
+_data, _loading = Data(), threading.Lock()
+
+
+def data():
+    """The Data fetched last; empty (and false) before the site answered."""
+    return _data
+
+
+def load():
+    """Fetches the Data unless it is there. OSError, ValueError, LookupError or TypeError if the site does not answer as it should."""
+    global _data
+    with _loading:
+        if not _data:
+            at = site()
+            _data = Data(fetch(f'{at}/index.json'), fetch(f'{at}/quests.json'))
+            log.info('EQL Lookup: %d items, %d quests', len(_data.items), len(_data.quests))
+    return _data
+
+
+def keep_loading(stop=threading.Event()):
+    """In a thread of its own: load(), again and again until the site answers."""
+    told = False
+    while True:
+        try:
+            return load()
+        except (OSError, ValueError, LookupError, TypeError) as e:
+            if not told:
+                log.warning('EQL Lookup did not answer, trying again every minute: %s', e)
+            told = True
+        if stop.wait(RETRY):
+            return None
+
+
+# ---- its pages in the browser ----
 def pages(index):
     """{(kind, plain name): [(address, zone)], 'zones': [(name, slug)]} from the site's index.json."""
     out = {'zones': [(z[0], z[1]) for z in index['zones']]}
@@ -38,22 +240,24 @@ def pages(index):
 
 
 @lru_cache(1)
-def site_pages(site):
-    with urllib.request.urlopen(urllib.request.Request(f'{site}/index.json', headers={'User-Agent': 'eq-log-parser'}), timeout=10) as a:
-        return pages(json.loads(a.read(1 << 24)))
+def site_pages(_):
+    return pages(load().index)
+
+
+def wiki(title):
+    return WIKI + quote(title.replace(' ', '_'))
 
 
 def address(found, site, kind, name, zone='', plus=None):
     """found = pages(), or None if the site did not answer: then a search on the site. plus = (your +, amplified?) of an item.
     What the site has no page for (Velious) opens on the wiki."""
-    from catalog import url, zone_keys   # they import this module
     search = f'{site}/{kind}s?q={quote_plus(name)}'
     if found is None:
         return search
     hits = found.get((kind, plain(name)), [])
     if not hits:
-        page = re.sub(r'^(Spell|Song): ', '', name.lstrip('*'))   # a spell scroll's wiki page is the spell's
-        return url(page[:1].upper() + page[1:])
+        title = re.sub(r'^(Spell|Song): ', '', name.lstrip('*'))   # a spell scroll's wiki page is the spell's
+        return wiki(title[:1].upper() + title[1:])
     if kind == 'npc' and len(hits) > 1:
         hits = [h for h in hits if zone_keys(h[1]) & zone_keys(zone)]
         if len(hits) != 1:
@@ -64,7 +268,6 @@ def address(found, site, kind, name, zone='', plus=None):
 
 def quests_address(found, site, zone='', classes=()):
     """The site's list of quests that start in a zone or send you there, or that name one of these classes ('PAL')."""
-    from catalog import zone_keys
     ask = {}
     if zone:
         here = zone_keys(zone)
@@ -85,14 +288,25 @@ def open_quests(zone='', classes=()):
 def _open(where, *what):
     """In the background, so a slow connection does not hold up the window."""
     def work():
-        site = load_cfg().get('share', {}).get('site', SITE)
+        at = site()
         try:
-            found = site_pages(site)
+            found = site_pages(at)
         except (OSError, ValueError, LookupError, TypeError) as e:
             log.warning('EQL Lookup did not send its list of pages: %s', e)
             found = None
-        webbrowser.open(where(found, site, *what))
+        webbrowser.open(where(found, at, *what))
     threading.Thread(target=work, daemon=True).start()
+
+
+def sample():
+    """For the self-tests, without the site: a small part of it from tools/site_sample.json (made by tools/site_sample.py)."""
+    global _data, page
+    import os
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tools', 'site_sample.json'), encoding='utf-8') as fh:
+        s = json.load(fh)
+    quests = {k[6:]: p for k, p in s['pages'].items() if k.startswith('quest/')}
+    _data, page = Data(s['index'], {'quests': quests, 'epics': s['epics']}), lambda kind, at: s['pages'].get(f'{kind}/{at}')
+    return _data
 
 
 if __name__ == '__main__':
@@ -109,4 +323,47 @@ if __name__ == '__main__':
     assert at('npc', 'a gnoll') == 'https://eqlwiki.com/A_gnoll' and address(None, 'S', 'quest', 'Slave Keys') == 'S/quests?q=Slave+Keys'
     assert quests_address(found, 'S', 'Halas - Solo 2 (Adaptive)') == 'S/quests?zone=halas&there=any' and quests_address(None, 'S', 'Halas') == 'S/quests?q=Halas'
     assert quests_address(found, 'S', classes=['PAL', 'MNK']) == 'S/quests?class=PAL,MNK' and quests_address(found, 'S') == 'S/quests'
+    assert zone_keys('Kelethin') == zone_keys('The Greater Faydark') and zone_keys('West Karana') == zone_keys('The Western Plains of Karana')
+    assert zone_keys('Halas, The Feerrott') == {'halas', 'feerrott'} and zone_keys('Kaladim') > zone_keys('South Kaladim')
+    assert text("Give '''[[Ella|/npc/ella-x]]''' the note at {{loc|1, -2, 3}}.") == 'Give Ella the note at (1, -2, 3).'
+    assert wiki("Unsar's Glory") == "https://eqlwiki.com/Unsar%27s_Glory"
+
+    assert not data() and data().quests == {} and data().by_key['x'] == []
+    d = sample()
+    g = d.names['ghoulbane']
+    assert d and g['slots'] == ['PRIMARY'] and g['classes'] == ['PAL'] and g['stats']['DAMAGE'] == 15 and d.icons['ghoulbane'] and 'upper guk' in g['text']
+    assert d.by_key['bone chips'][0]['name'] == 'Bone Chips' and [i['name'] for i in d.by_key["bone chips (golin's)"]] == ["Bone Chips (Golin's)"]
+    q = d.quests['Druid Epic Quest']
+    assert q['classes'] == ['Druid'] == row(q['page'], 'x')['classes'] and ('Burning Woods', 'Telin Darkforest') == (q['zone'], q['giver'])
+    assert any(r['item'] == 'Fleshbound Tome' and r['classes'] == ['Druid'] for r in d.epics) and any(c.startswith('/way ') for r in d.epics for _, c in r['ways'])
+    assert item_page('ghoulbane')['tiles'][0] == ['DAMAGE', '15'] and item_page('Some Made Up Thing') is None
+
+    import http.server
+    hits = []
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            code, body = {'/api/item/rat-ear': (200, b'{"name": "Rat Ear"}'), '/api/item/odd': (200, b'[]')}.get(self.path, (500 if 'bad' in self.path else 404, b''))
+            self.send_response(code)
+            if code == 200:
+                body = gzip.compress(body)
+                self.send_header('Content-Encoding', 'gzip')
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    here = f'http://127.0.0.1:{server.server_port}'
+    assert [_page(here, 'item', x) for x in ('rat-ear', 'rat-ear', 'gone', 'gone')] == [{'name': 'Rat Ear'}] * 2 + [None] * 2 and len(hits) == 2
+    for x in ('odd', 'bad', 'bad'):   # no answer is asked again
+        try:
+            _page(here, 'item', x)
+            raise AssertionError(x)
+        except (OSError, ValueError):
+            pass
+    assert len(hits) == 5
+    server.shutdown()
     print('ok')

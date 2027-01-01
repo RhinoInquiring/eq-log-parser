@@ -1,5 +1,4 @@
-"""My items tab: what you hold, looted, saved from the ground or read with the item reader. Every item is on EQL Lookup.
-Facts come from item_data.py and quest_catalog.py, which quest alerts, the item reader and sharing use too, and the site is built from."""
+"""My items tab: what you hold, looted, saved from the ground or read with the item reader. Every item is on EQL Lookup, where its stats come from."""
 import difflib
 import json
 import queue
@@ -7,13 +6,12 @@ import re
 import threading
 import tkinter as tk
 from datetime import datetime
-from functools import cache
 from tkinter import ttk
 
 import catalog
 from epic import CLASSES, item_key, where_text
 from applog import log
-from lookup import open_page
+from lookup import data, item_page, open_page
 from mobdb import SPOT, split_plus
 
 LIMIT = 500   # ponytail: rows shown at once, a Tk tree is slow to fill with thousands; page it if narrowing is not enough
@@ -25,62 +23,21 @@ ATTRIBUTES = ('STR', 'STA', 'AGI', 'DEX', 'WIS', 'INT', 'CHA')   # the game show
 MAIN = (*ATTRIBUTES, 'AC', 'HP', 'MANA', 'END')
 REGEN = ('HP REGEN', 'MANA REGEN', 'END REGEN')
 TOP = 11   # highest +; it opens the Amplification slot
-BONUS_LEVEL = 55   # character level the damage bonus is worked out for
 NUMBER = re.compile(r"([A-Za-z][A-Za-z ']*?): *([+-]?\d+(?:\.\d+)?%?)(?= |$)")
-LISTED = re.compile(r'(?:^| )(AC|HP|DMG|Atk Delay): *([+-]?\d+(?:\.\d+)?)')
-TILES = {'DMG': 'DAMAGE', 'ATK DELAY': 'DELAY', 'DMG BON': 'DAMAGE BONUS', 'DMG BONUS': 'DAMAGE BONUS', 'EXPENDABLE CHARGES': 'CHARGES'}
-SAME = {'BACKSTAB': 'BACKSTAB DMG'}   # the wiki has both, the game only the second
-# no use comparing: worked out by rules, or (charges) only on the item's icon in the game, so the wiki's number stands
+LISTED = {*MAIN, 'DAMAGE', 'DELAY', 'HASTE', 'SV FIRE', 'SV COLD', 'SV MAGIC', 'SV POISON', 'SV DISEASE'}   # in the site's list
+SAME = {'BACKSTAB': 'BACKSTAB DMG'}   # the site has both, the game only the second
+# no use comparing: worked out by rules, or (charges) only on the item's icon in the game, so the site's number stands
 UNCHECKED = ('WEIGHT', 'RATIO', 'DAMAGE BONUS', 'ACCURACY', 'CHARGES', 'CAST TIME', 'SECONDS REQUIRED LEVEL')
-ROLES = ('Reward', 'Hand in', 'Mentioned', 'Related')
 
 
-def parse(item):
-    """Adds what the list and its filters need: key, slots, classes, num (AC, HP, ...), text to search."""
-    num, slots, classes = {}, [], None
-    for s in item['stats']:
-        k, _, v = s.partition(':')
-        if k == 'Slot':
-            words = v.upper().replace(',', ' ').split()
-            slots = [x for x in SLOTS if any(w.rstrip('S') == x.rstrip('S') for w in words)]
-        elif k == 'Class':
-            classes = v.replace(',', ' ').split()
-        else:
-            num.update((k, float(v)) for k, v in LISTED.findall(s))
-    num['Ratio'] = num['DMG'] / num['Atk Delay'] if num.get('DMG') and num.get('Atk Delay') else 0
-    item.update(key=item_key(item['name']), slots=slots, classes=classes, num=num, text='\n'.join([
-        item['name'], *(s for s in item['stats'] if s.startswith(('Effect', 'Focus', 'Click'))), *{f'{d[0]} {d[1]}' for d in item['drops']}]).lower())
-    return item
-
-
-def blank(name, **facts):
-    return {'name': name, 'era': '', 'stats': [], 'value': '', 'drops': [], 'sold': [], 'made': [], 'used': [], 'quests': [],
-            'forage': [], **facts}
-
-
-@cache
-def items():
-    """[item] of the wiki by name. Read when the tab is first shown."""
-    import item_data
-    out = [parse(blank(**json.loads(ln))) for ln in item_data.DATA.strip().splitlines()]
-    plain = {i['name'].lower() for i in out}
-    for i in out:   # Bone Chips (Golin's) is not the Bone Chips you hold; Words of Collection (Azia) has no plain one
-        if i['name'].lower() != i['key'] and i['key'] in plain:
-            i['key'] = i['name'].lower()
-    return out
-
-
-@cache
-def by_key():
-    out = {}
-    for i in items():
-        out.setdefault(i['key'], []).append(i)
-    return out
+def item_of(name):
+    """An item the site does not have (or did not tell yet), in the shape of those in lookup.Data.items."""
+    return {'name': name, 'key': item_key(name), 'slots': [], 'classes': [], 'stats': {}, 'text': name.lower()}
 
 
 def known(name):
-    """Does the wiki have it, as an item or in a quest?"""
-    return item_key(name) in catalog.USES or item_key(name) in by_key()
+    """Does EQL Lookup have it, as an item or in a quest?"""
+    return item_key(name) in data().uses or item_key(name) in data().by_key
 
 
 def linked(said):
@@ -96,23 +53,13 @@ def linked(said):
     return out or [said]
 
 
-@cache
-def rewards():
-    """item key -> [quest] that gives it."""
-    out = {}
-    for q in catalog.CATALOG:
-        for r in q['reward']:
-            out.setdefault(item_key(re.sub(r'^(\d+ ?x? |an? (?=[A-Z]))', '', r)), []).append(q)
-    return out
-
-
 def usable(item, classes):
     """classes = full names, empty = any."""
     return not classes or bool(item['classes']) and ('ALL' in item['classes'] or any(CLASSES.get(a) in classes for a in item['classes']))
 
 
 def search(pool, text='', classes=(), slot=None, keys=None):
-    """Items with every word in their name, effect, or the mobs and zones they drop from; those with it in the name first.
+    """Items with every word in their name, spell, or the zones they come from; those with it in the name first.
     keys = only these item keys."""
     words = text.lower().split()
     found = [i for i in pool if all(w in i['text'] for w in words) and (not slot or slot in i['slots']) and usable(i, classes)
@@ -123,7 +70,7 @@ def search(pool, text='', classes=(), slot=None, keys=None):
 
 def grow(label, text, rank, amp=False):
     """('+31', 3): a stat as written ('+15', '36%') at +rank, and what a filled Amplification slot adds to it: a tenth of
-    its +10 value. The rules are the wiki slider's, checked against item windows of two +11 weapons."""
+    its +10 value. The same rules as the site's, checked against item windows of two +11 weapons."""
     sign, base, unit = re.match(r'([+-]?)([\d.]+)(%?)$', text).groups()
     if '.' in base or label not in GROWS and not label.startswith('SV '):
         return text, 0
@@ -151,77 +98,18 @@ def grow(label, text, rank, amp=False):
 GROWS = {*MAIN, *REGEN, 'DAMAGE', 'HASTE', 'RANGE', 'BACKSTAB', 'BACKSTAB DMG'}
 
 
-def damage_bonus(skill, damage, delay):
-    """What the game adds to a main hand hit, or None: it follows from the weapon's kind, damage and delay."""
-    hand = 8 if re.match(r'1H |Hand to Hand|Piercing', skill) else 11 if skill.startswith('2H ') else None
-    return hand and hand * max(damage, 55) * min(delay, 50) * BONUS_LEVEL // 40000
-
-
-def panel(stats, rank=None, amp=False):
-    """What an item window says at +rank (None = as the wiki has it; 0 also names what a + will add) -> (flags, [(label, number, heroic part)] for the tiles, [(label, text)] below them)."""
-    flags, tiles, rows, saves, size, skill = [], [], [], [], [], ''
-    upgrades, rank = rank is not None, rank or 0
-    for s in stats:
-        s = re.sub(r' *@ *(lvl|level) *\d+', '', re.sub(r'\bSV\. *', 'SV ', s))
-        if ':' not in s:
-            flags.append(s)
-            continue
-        if re.match(r'(WT|Size):', s):
-            size += [w + (v.capitalize() if k == 'Size' else weight(v, rank)) for k, w in (('WT', 'Weight '), ('Size', '')) if (
-                v := next(iter(re.findall(rf'\b{k}: *(\S+)', s)), ''))]
-            s = re.sub(r'\b(WT|Size): *\S+ *', '', s)
-            if ':' not in s:
-                continue
-        if m := re.match(r'Skill: *(.+?) *Atk Delay: *(\d+)$', s):
-            skill = re.sub(r'v\d$', '', m[1])
-            rows.append(('Weapon', skill))
-            tiles.append(('DELAY', m[2]))
-            continue
-        found = NUMBER.findall(s)
-        if found and not NUMBER.sub('', s).strip():
-            for k, v in found:
-                k = k.strip()
-                if k.upper().startswith('SV '):
-                    saves.append((k.upper(), v))
-                else:
-                    tiles.append((TILES.get(k.upper(), k.upper()), v))
-        else:
-            k, _, v = s.partition(':')
-            rows.append((k.strip(), v.strip()))
-    several = sum(v.strip('+0%') != '' and v[0] != '-' for k, v in tiles + saves if k in MAIN + REGEN or k.startswith('SV ') and k != 'SV VOID') > 1
-    if upgrades and several and 'SV VOID' not in dict(saves):   # an upgraded item with two or more stats resists the void
-        saves.append(('SV VOID', '+0'))
-
-    def grown(k, v):
-        new, bonus = grow(k, v, rank, amp)
-        if k == 'SV VOID' and v == '+0':
-            new, bonus = f'+{rank}', 2 * (amp and rank == TOP)
-        if bonus and k not in ATTRIBUTES:   # shown inside the number, as in the game
-            m = re.match(r'(\D*)(\d+)(.*)', new)
-            new, bonus = f'{m[1]}{int(m[2]) + bonus}{m[3]}', 0
-        return k, new, bonus
-    tiles, saves = [grown(*t) for t in tiles], [grown(*t) for t in saves]
-    n = {k: v for k, v, _ in tiles}
-    if n.get('DAMAGE') and n.get('DELAY') and float(n['DELAY']):
-        damage, delay = float(n['DAMAGE']), float(n['DELAY'])
-        extra = damage_bonus(skill, int(damage), int(delay)) if any(s.upper().startswith('SLOT:') and 'PRIMARY' in s.upper() for s in stats) else None
-        tiles = [('DAMAGE', n['DAMAGE'], 0), ('DELAY', n['DELAY'], 0), ('RATIO', f'{damage / delay:.2f}', 0)] + (
-            [('DAMAGE BONUS', str(extra), 0)] if extra else []) + ([('ACCURACY', f'+{2.5 * rank:g}%', 0)] if upgrades else []) + [
-            t for t in tiles if t[0] not in ('DAMAGE', 'DELAY', 'ACCURACY', *(['DAMAGE BONUS'] if extra else []))]
-    if saves:
-        rows.insert(0, ('Resists', '  ·  '.join(f'{k[3:].capitalize()} {v}' for k, v, _ in saves)))
-    order = ('Slot', 'Weapon', 'Resists', 'Effect', 'Class', 'Race')
-    rows.sort(key=lambda r: order.index(r[0]) if r[0] in order[:4] else 9 if r[0] in order else 5)   # the rest before Class
-    return ', '.join(flags), tiles, rows + ([('Size', ' · '.join(size))] if size else [])
-
-
-def weight(text, rank):
-    """9% lighter per +, rounded up to a tenth."""
-    try:
-        w = float(text)
-    except ValueError:
-        return text
-    return f'{-(-round(w * 10) * (100 - 9 * rank) // 100) / 10 if rank and w > .1 else w:g}'
+def listed(item, rank=None, amp=False):
+    """An item window's (tiles, rows) at +rank from the site's list, for when its page is not there: (label, number, heroic part) and (label, text)."""
+    tiles = []
+    for k, v in item['stats'].items():
+        if k != 'RATIO':
+            v = f'{v:+g}' if k in MAIN and k != 'AC' or k.startswith('SV ') else f'{v:+g}%' if k == 'HASTE' else f'{v:g}'
+            tiles.append((k, *grow(k, v, rank or 0, amp)))
+    num = {k: float(v.strip('%')) + h for k, v, h in tiles}
+    if num.get('DAMAGE') and num.get('DELAY'):
+        tiles.append(('RATIO', f'{num["DAMAGE"] / num["DELAY"]:.2f}', 0))
+    return [t for t in tiles if not t[0].startswith('SV ')], [(k, v) for k, v in (('Slot', ' '.join(item['slots'])), (
+        'Resists', '  ·  '.join(f'{k[3:].capitalize()} {int(v) + h:+d}' for k, v, h in tiles if k.startswith('SV '))), ('Class', ' '.join(item['classes']))) if v]
 
 
 def read_at(item, reads, rank, amp):
@@ -230,8 +118,8 @@ def read_at(item, reads, rank, amp):
 
 
 def best_panel(item, reads, rank, amp, base=None):
-    """panel() without the flags (or base = site_panel()), but the numbers of the item's window where you read it at that +: the sites only work a + out by a formula."""
-    tiles, rows = base or panel(item['stats'], rank, amp)[1:]
+    """base = site_panel(), else listed(), but the numbers of the item's window where you read it at that +: the site only works a + out by a formula."""
+    tiles, rows = base or listed(item, rank, amp)
     if not (read := read_at(item, reads, rank, amp)):
         return tiles, rows
     stats, old = read[1]['stats'], {SAME.get(t[0], t[0]): t for t in tiles}
@@ -248,19 +136,6 @@ def numbers(item, rank, amp, reads=()):
     """AC, HP and Ratio at +rank, for the list."""
     tiles = {k: v for k, v, _ in best_panel(item, reads, rank, amp)[0]}
     return {k: float(tiles.get(k.upper(), 0)) for k in ('AC', 'HP', 'Ratio')}
-
-
-def quests_of(item):
-    """[(quest title, role, zone, level)]: what gives it first, then what takes it."""
-    out = {}
-    for q in rewards().get(item['key'], ()):
-        out[q['name']] = ('Reward', 'Reward', q)
-    for q, n in catalog.USES.get(item['key'], ()):
-        out.setdefault(q['name'], ('Hand in' if n else 'Mentioned', catalog.use(n), q))
-    for t in item['quests']:
-        out.setdefault(t, ('Related', 'Related', catalog.BY_TITLE.get(t)))
-    rows = [(ROLES.index(role), t, text, q['zone'] if q else '', (q['level'] or '') if q else '') for t, (role, text, q) in out.items()]
-    return [r[1:] for r in sorted(rows, key=lambda r: (r[0], r[1].lower()))]
 
 
 def looted(db):
@@ -326,12 +201,12 @@ def _totals(tiles, rows):
     return out
 
 
-def wiki_name(facts):
-    """The wiki's name for an item whose window was read: it tells two of one name apart, 'Claw of the Savage Spirit (Claw 2)' is the one with these stats."""
-    name, same = facts['name'], by_key().get(item_key(facts['name']), [])
+def site_name(facts):
+    """The site's name for an item whose window was read: it tells two of one name apart, 'Claw of the Savage Spirit (Claw 2)' is the one with these stats."""
+    name, same = facts['name'], data().by_key.get(item_key(facts['name']), [])
     if len(same) < 2 or any(i['name'].lower() == name.lower() for i in same):
         return name
-    off = lambda i: len(differences(_read(facts), {'wiki': wiki_stats(i['name'], facts['rank'], facts['amp']) or {}}))
+    off = lambda i: len(differences({k: v for k, v in _read(facts).items() if k in LISTED}, _totals(*listed(i, facts['rank'], facts['amp']))))
     return min((i for i in same if item_key(i['name']) == item_key(name)), key=off, default={'name': name})['name']
 
 
@@ -349,20 +224,13 @@ def added(facts):
     own, out = item_key(facts['name']), {}
     for kind, name in facts.get('exaltations', {}).items():
         k = item_key(name)   # a name nobody knows but nearly the item's is a misread one
-        if k != own and (k in by_key() or difflib.SequenceMatcher(None, k, own).ratio() < .8):
+        if k != own and (k in data().by_key or difflib.SequenceMatcher(None, k, own).ratio() < .8):
             out[kind] = re.sub(r' *\(Exaltation\)$', '', name)
     return out
 
 
-def wiki_stats(name, rank, amp=False):
-    """{stat: number} on the wiki at that +; None if it has no such item."""
-    same = by_key().get(item_key(name), [])
-    item = next((i for i in same if i['name'].lower() == name.lower()), same[0] if len(same) == 1 else None)
-    return _totals(*panel(item['stats'], rank, amp)[1:]) if item and item['stats'] else None
-
-
 def site_stats(page, rank, amp=False):
-    """The same on EQL Lookup, from the item's page (share.ask): it works out every + itself, and has corrections the wiki lacks."""
+    """{stat: number} on EQL Lookup at that +, from the item's page; None if it has none."""
     if not page or not page['tiles'] and not page['rows']:
         return None
     plus = page['plus']
@@ -373,7 +241,7 @@ def site_stats(page, rank, amp=False):
 
 
 def site_panel(page, rank, amp=False):
-    """panel() without the flags, from the item's page on EQL Lookup."""
+    """An item window's (tiles, rows) at that +, from the item's page on EQL Lookup."""
     plus, rows = page['plus'], [(k, v) for k, v, *_ in page['rows']]
     if not plus or rank is None:
         return [(*t, 0)[:3] for t in page['tiles']], rows
@@ -385,53 +253,45 @@ def site_panel(page, rank, amp=False):
     return [(k, *v) if isinstance(v, list) else (k, v, 0) for k, v in zip(plus['labels'], plus['values'][n])], rows
 
 
-def differences(ours, others):
-    """{'AC': 'AC 9 (wiki 7, EQL Lookup 8)'} = where one of the others {who: {stat: number}} has something else than ours."""
-    out = {}
-    for k in dict.fromkeys(k for stats in (ours, *others.values()) for k in stats):
-        n = ours.get(k, 0)
-        if k not in UNCHECKED and (wrong := [f'{who} {v:g}' for who, stats in others.items() if (v := stats.get(k, 0)) != n]):
-            out[k] = f'{k} {n:g} ({", ".join(wrong)})'
-    return out
+def differences(ours, site):
+    """{'AC': 'AC 9 (EQL Lookup 8)'} = where the site has something else than ours; both {stat: number}."""
+    return {k: f'{k} {ours.get(k, 0):g} (EQL Lookup {site.get(k, 0):g})' for k in dict.fromkeys((*ours, *site))
+            if k not in UNCHECKED and site.get(k, 0) != ours.get(k, 0)}
 
 
 def compare(facts):
-    """What the wiki and EQL Lookup say about an item window that was read -> (do they all agree, a line about it).
-    From +1 on the window is right: both only work it out by a formula. What still counts as wrong: a stat only one side has, and a number
-    outside of what the formula gives from this + to the next, for then their number at +0 is wrong, or the window was misread.
+    """What EQL Lookup says about an item window that was read -> (does it agree, a line about it).
+    From +1 on the window is right: the site only works it out by a formula. What still counts as wrong: a stat only one side has, and a number
+    outside of what the formula gives from this + to the next, for then its number at +0 is wrong, or the window was misread.
     facts['site'] = its site_stats(), missing if the site did not answer."""
-    ours, name, more = _read(facts), wiki_name(facts), added(facts)
-    found = {'wiki': wiki_stats(name, facts['rank'], facts['amp']), **({'EQL Lookup': facts['site']} if 'site' in facts else {})}
-    having = {who: stats for who, stats in found.items() if stats is not None}
-    wrong = {who: differences(ours, {who: stats}) for who, stats in having.items()}
-    off = differences(ours, having)
-    after = wiki_stats(name, facts['rank'] + 1, facts['amp']) or {}
-    near = lambda k, s: bool(s.get(k)) == bool(ours.get(k)) and min(s[k], after.get(k, s[k])) <= ours[k] <= max(s[k], after.get(k, s[k]))
-    formula = [k for k in off if facts['rank'] and (k == 'SV VOID' or all(near(k, s) for s in having.values()))]
-    the = lambda names, last=' and ': last.join('the wiki' if n == 'wiki' else n for n in names)
-    same, lacking = the(w for w in wrong if not wrong[w]), the((w for w in found if w not in having), ' or ')
-    said = ['Cannot be upgraded' if facts.get('fixed') else '', ', '.join(off[k] for k in off if k not in formula), 'From the game: ' + ', '.join(off[k] for k in formula) if formula else ''] + [f'Same as {same}' if same else '', f'No stats on {lacking}' if lacking else '',
-                                                     '' if 'site' in facts else 'EQL Lookup not checked yet',
-                                                     'Added: ' + ', '.join(f'{k} from {v}' for k, v in more.items()) if more else '']
+    ours, more, rank, site = _read(facts), added(facts), facts['rank'], facts.get('site')
+    off = differences(ours, site) if site is not None else {}
+
+    def near(k):   # a + adds 1 to a small number and a tenth of its +0 to others
+        a, b = ours.get(k, 0), (site or {}).get(k, 0)
+        return k == 'SV VOID' or a and b and b <= a <= b + (10 if k == 'RANGE' else max(1, abs(b) / (10 + rank)))
+    formula = [k for k in off if rank and near(k)]
+    said = ['Cannot be upgraded' if facts.get('fixed') else '', ', '.join(off[k] for k in off if k not in formula),
+            'From the game: ' + ', '.join(off[k] for k in formula) if formula else '',
+            'EQL Lookup not checked yet' if 'site' not in facts else 'No stats on EQL Lookup' if site is None else '' if off else 'Same as EQL Lookup',
+            'Added: ' + ', '.join(f'{k} from {v}' for k, v in more.items()) if more else '']
     # an Amplification is always the item's own: another name there means one of the two was misread
-    return not lacking and len(formula) == len(off) and 'Amplification' not in more, '  ·  '.join(filter(None, said))
+    return ('site' not in facts or site is not None) and len(formula) == len(off) and 'Amplification' not in more, '  ·  '.join(filter(None, said))
 
 
 def is_new(facts):
-    """Did the window show stats that the wiki or EQL Lookup have otherwise, or not at all?"""
-    name = wiki_name(facts)
-    wiki, site = wiki_stats(name, facts['rank'], facts['amp']), facts.get('site')
-    return wiki is None and not site or any(differences(_read(facts), {'': stats}) for stats in (wiki, site) if stats is not None)
+    """Did the window show stats that EQL Lookup has otherwise, or not at all?"""
+    return 'site' in facts and (not facts['site'] or bool(differences(_read(facts), facts['site'])))
 
 
-def looked_up(name, rank, page, read=None):
+def looked_up(rank, page, read=None):
     """The line about an item's stats for /say lookup. page = its page on EQL Lookup or None; read = facts of its window at that +, if you read it."""
     if read:
         return 'Your item window: ' + compare({**read, 'site': site_stats(page, rank, read['amp'])})[1]
-    wiki, site = wiki_stats(name, rank), site_stats(page, rank)
-    if wiki is None or site is None:
-        return 'Stats: ' + ('neither the wiki nor EQL Lookup has them' if wiki == site else f'only on {"EQL Lookup" if wiki is None else "the wiki"}')
-    return 'Stats on EQL Lookup' + (f', worked out for +{rank}' if rank else '') + ': ' + (', '.join(differences(site, {'wiki': wiki}).values()) or 'same as the wiki')
+    if not page or not (page['tiles'] or page['rows']):
+        return 'Stats: EQL Lookup does not have them'
+    tiles, rows = site_panel(page, rank)
+    return (f'+{rank}, worked out  ·  ' if rank else '') + '  ·  '.join([f'{k} {v}' for k, v, _ in tiles] + [v for k, v in rows if k in ('Resists', 'Effect')])
 
 
 def fold(rows, n):
@@ -510,7 +370,6 @@ class ItemTab:
     def __init__(self, parent, make_tree, lock, copy):
         """copy(command, button) puts it on the clipboard."""
         self.lock, self.copy = lock, copy
-        self.ask = lambda name: None   # its page on EQL Lookup or None, OSError or ValueError if that does not answer; slow. Set by the app
         self.page, self.came, self._asking = None, queue.Queue(), None   # page: a dict, None = not there yet, False = none, '' = no answer
         self.icon = lambda name, size=18: ''   # set by the app once the game's folder is known
         self.classes, self.counts, self.where, self.names, self.own, self.ground, self.reads, self.lore = [], {}, {}, {}, {}, {}, {}, {}
@@ -600,16 +459,16 @@ class ItemTab:
     # ---- data in ----
     def update(self, db, stamp, bag_stamp, counts, names, where, best, classes):
         """Called every tick; redraws when your bags or loot changed and the tab is on screen."""
-        stamp = (db, stamp, bag_stamp, tuple(classes))
+        stamp = (db, stamp, bag_stamp, tuple(classes), bool(data()))
         if not self.frame.winfo_viewable() or stamp == self.stamp:
             return
         self.stamp, self.counts, self.names, self.where, self.classes, self.best = stamp, counts, names, where, list(classes), best
         if db is not None:
             with self.lock:
                 self.own, self.ground, self.reads, self.lore = looted(db), grounds(db), read_items(db), read_lore(db)
-        known = by_key()
+        known = data().by_key
         mine = {k: r[0] for k, r in self.lore.items()} | {k: r[0][3]['name'] for k, r in self.reads.items()} | {k: o['name'] for k, o in (self.ground | self.own).items()} | names
-        self.pool = sorted((i for k, n in mine.items() for i in known.get(k) or [parse(blank(n))]), key=lambda i: i['name'].lower())
+        self.pool = sorted((i for k, n in mine.items() for i in known.get(k) or [item_of(n)]), key=lambda i: i['name'].lower())
         self.by_name = {i['name']: i for i in self.pool}
         self.mine = {i['name']: numbers(i, *best[i['key']], self.reads.get(i['key'], ())) for i in self.pool if i['key'] in best and i['slots']}
         self.fill()
@@ -628,13 +487,14 @@ class ItemTab:
     def fill(self):
         self._later = None
         if not self.pool:
+            self.count.config(text='' if data() else 'EQL Lookup does not answer, trying again every minute')
             return
         cls, slot = self.cls.get(), self.slot.get()
         found = search(self.pool, self.text.get(), self.classes if cls == MY_CLASSES else () if cls == ANY_CLASS else [cls],
                        None if slot == ANY_SLOT else slot.upper(),
                        {HELD: self.counts, LOOTED: self.own, GROUND: self.ground, READ: self.reads | self.lore,
                         NEW: {k for k, rows in self.reads.items() if any(is_new(r[3]) for r in rows)} if self.show_var.get() == NEW else ()}.get(self.show_var.get()))
-        num = lambda i: self.mine.get(i['name'], i['num'])   # what you hold counts at its own +
+        num = lambda i: self.mine.get(i['name']) or numbers(i, 0, False)   # what you hold counts at its own +
         if self.order != 'name' or self.reverse:
             found.sort(key={'name': lambda i: i['name'].lower(), 'slot': lambda i: i['slots'], 'held': lambda i: self.counts.get(i['key'], 0)}.get(
                 self.order, lambda i: num(i).get(self.order, 0)), reverse=self.reverse)
@@ -700,7 +560,7 @@ class ItemTab:
     def _fetch(self, name):
         def work():
             try:
-                page = self.ask(name) or False
+                page = item_page(name) or False
             except (OSError, ValueError) as e:
                 log.warning('EQL Lookup did not answer about %s: %s', name, e)
                 page = ''
@@ -717,12 +577,12 @@ class ItemTab:
         self._asking = self.frame.after(50, self._arrived)
 
     def draw_stats(self):
-        """The numbers of the item shown, at the + of the slider: EQL Lookup's, or the app's own list without them."""
+        """The numbers of the item shown, at the + of the slider."""
         item, page = self.by_name.get(self.shown), self.page
         if not item:
             return
         reads, tiles, rows, note = self.reads.get(item['key'], ()), [], [], ''
-        can = (bool(page['plus']) if page else bool(item['slots'])) and not fixed(reads)
+        can = (bool(page['plus']) if page else bool(item['slots'] or reads)) and not fixed(reads)
         rank, amp = self.rank.get() if can else None, self.amp.get()
         read = read_at(item, reads, rank, amp)
         if (up := can and page is not None) != bool(self.up.winfo_manager()):   # only when it changes, so it does not flash while you drag
@@ -732,9 +592,9 @@ class ItemTab:
         else:
             tiles, rows = best_panel(item, reads, rank, amp, site_panel(page, rank, amp) if page else None)
             tiles, rows = list(tiles), list(rows)
-            if value := page['value'] if page else item['value']:
+            if value := page and page['value']:
                 rows.append(('Sells for', value))
-            note = '' if page else 'EQL Lookup did not answer: these numbers are the app\'s own.' if page == '' else 'EQL Lookup has no page for it.'
+            note = '' if page else 'EQL Lookup did not answer: pick it again later for all of its stats.' if page == '' else 'EQL Lookup has no page for it.'
         put(self.note, text=note)
         self.up_text.config(text=f'+{rank or 0}')
         self.amp_box.state(['!disabled' if rank == TOP else 'disabled'])
@@ -819,47 +679,24 @@ class ItemTab:
 
 if __name__ == '__main__':
     import sqlite3
-    flags, tiles, rows = panel(['MAGIC ITEM, No Trade', 'Slot: PRIMARY SECONDARY', 'Skill: 1H Slashing Atk Delay: 20', 'DMG: 10 AC: 5', 'STR: +5 HP: +50',
-                                'SV FIRE: +5 SV COLD: -5', 'Effect: Haste (Combat, Casting Time: Instant) at Level 20', 'WT: 9.5 Size: LARGE', 'Class: PAL SHD', 'Race: ALL'])
-    assert flags == 'MAGIC ITEM, No Trade' and [t[:2] for t in tiles] == [('DAMAGE', '10'), ('DELAY', '20'), ('RATIO', '0.50'), ('DAMAGE BONUS', '12'), ('AC', '5'),
-                                                                        ('STR', '+5'), ('HP', '+50')], tiles
-    assert rows == [('Slot', 'PRIMARY SECONDARY'), ('Weapon', '1H Slashing'), ('Resists', 'Fire +5  ·  Cold -5'),
-                    ('Effect', 'Haste (Combat, Casting Time: Instant) at Level 20'), ('Class', 'PAL SHD'), ('Race', 'ALL'), ('Size', 'Weight 9.5 · Large')], rows
-    assert panel(['Size: TINY WT: 0.1 Range: 50']) == ('', [('RANGE', '50', 0)], [('Size', 'Weight 0.1 · Tiny')])
-    # two +11 weapons as the game shows them, without and with the Amplification slot filled
-    def window(name, amp):
-        _, tiles, rows = panel(by_key()[name][0]['stats'], 11, amp)
-        got = {k: (v, h) if h else v for k, v, h in tiles} | {k: v for k, v in rows}
-        return got, dict(x.rsplit(' ', 1) for x in got['Resists'].split('  ·  '))
-    for amp, damage, ratio, bonus, hp, mana, half, magic, fire, disease, void in ((False, '84', '1.87', '57', '+126', '+84', 0, '+31', '+21', '+16', '+11'),
-                                                                                (True, '92', '2.04', '62', '+138', '+92', 3, '+34', '+23', '+17', '+13')):
-        got, saves = window("innoruuk's curse", amp)
-        assert [got[k] for k in ('DAMAGE', 'RATIO', 'DAMAGE BONUS', 'HP', 'MANA', 'ACCURACY')] == [damage, ratio, bonus, hp, mana, '+27.5%'], got
-        assert got['STR'] == (('+42', 4) if amp else '+42') and got['DEX'] == (('+31', half) if amp else '+31') and got['Size'] == 'Weight 0.1 · Small', got
-        assert saves == {'Fire': fire, 'Disease': disease, 'Cold': fire, 'Magic': magic, 'Poison': disease, 'Void': void}, saves
-        got, saves = window("blood's unity", amp)
-        assert [got[k] for k in ('DAMAGE', 'DAMAGE BONUS', 'CHA')] == (['25', '12', ('+31', 3)] if amp else ['23', '12', '+31']) and saves['Cold'] == magic, got
-        # ponytail: the game says 41 and 43; the wiki has Void 25 at +0, which +1 per rank does not reach. Few items list Void.
-        assert saves['Void'] == ('+38' if amp else '+36')
+    import lookup
     assert grow('STR', '-12', 5) == ('-6', 0) and grow('HASTE', '+36%', 5) == ('+41%', 0) and grow('AC', '25', 6) == ('40', 0) and grow('CHARGES', '5', 9) == ('5', 0)
-    assert weight('9.5', 5) == '5.3' and weight('9.5', 0) == '9.5' and weight('?', 3) == '?'
     page = {'tiles': [['AC', '5']], 'rows': [['Slot', 'HEAD'], ['Effect', 'Haste', 'haste', 1], ['Size', 'Weight 2']], 'value': '', 'plus': {
         'labels': ['AC', 'STR'], 'values': [['5', '+1']] * 12 + [['20', ['+9', 3]]], 'rows': [[['Size', 'Weight 2']]] * 12 + [[['Size', 'Weight 0.1'], ['Resists', 'Void +1']]]}}
     assert site_panel(page, 11, True) == ([('AC', '20', 0), ('STR', '+9', 3)], [('Slot', 'HEAD'), ('Resists', 'Void +1'), ('Effect', 'Haste'), ('Size', 'Weight 0.1')])
     assert site_panel(page, 11)[0][0][1] == '5' and site_panel({**page, 'plus': None}, 3) == ([('AC', '5', 0)], [('Slot', 'HEAD'), ('Effect', 'Haste'), ('Size', 'Weight 2')])
-    pool = items()
-    labels = lambda rank: [t[0] for t in panel(by_key()['ghoulbane'][0]['stats'], rank)[1]]
-    assert labels(0) == labels(11) and 'ACCURACY' not in labels(None)   # boxes do not come and go while you drag
-    for r, a in ((0, False), (7, False), (11, True)):
-        for i in pool:
-            panel(i['stats'], r, a)
-    assert len(pool) > 10000 and not any(len(v) > 60 for i in pool for _, v, _ in panel(i['stats'])[1])
-    g = by_key()['ghoulbane'][0]
-    assert g['slots'] == ['PRIMARY'] and g['classes'] == ['PAL'] and usable(g, ['Paladin']) and not usable(g, ['Monk']) and usable(g, [])
-    assert abs(g['num']['Ratio'] - 15 / 34) < .001 and g in search(pool, 'upper guk', ['Paladin'], 'PRIMARY') and g not in search(pool, slot='HEAD')
-    assert search(pool, 'cloak of flames')[0]['name'] == 'Cloak of Flames' and [i['key'] for i in search(pool, keys={'ghoulbane'})] == ['ghoulbane']
-    assert ('Gauntlets of Dragon Slaying' in {r for q in rewards()['gauntlets of dragon slaying'] for r in q['reward']})
-    assert quests_of(by_key()["yelinak's head"][0])[0][1] == 'Hand in'
+    assert looked_up(2, page) == '+2, worked out  ·  AC 5  ·  STR +1  ·  Haste' and 'does not have' in looked_up(0, None)
+    assert not known('ghoulbane') and linked('Helm of Rile +5') == ['Helm of Rile +5']   # the site did not answer yet
+    d = lookup.sample()
+    pool, g = d.items, d.names['ghoulbane']
+    # the numbers of the list at a + are the ones of the page
+    for i in (i for i in pool if i['slots'] and lookup.page('item', i['slug'])):
+        for rank, amp in ((0, False), (7, False), (11, True)):
+            a, b = (_totals(*x) for x in (listed(i, rank, amp), site_panel(lookup.page('item', i['slug']), rank, amp)))
+            assert all(a.get(k, 0) == b.get(k, 0) for k in LISTED), (i['name'], rank, a, b)
+    assert numbers(g, 0, False)['Ratio'] == .44 and usable(g, ['Paladin']) and not usable(g, ['Monk']) and usable(g, [])
+    assert g in search(pool, 'upper guk', ['Paladin'], 'PRIMARY') and g not in search(pool, slot='HEAD')
+    assert search(pool, 'ghoulbane')[0] is g and [i['key'] for i in search(pool, keys={'ghoulbane'})] == ['ghoulbane']
     db = sqlite3.connect(':memory:')
     db.executescript("CREATE TABLE visits (id, base); CREATE TABLE loot (visit, t, item, src, qty); INSERT INTO visits VALUES (1, 'Guk');"
                      "INSERT INTO loot VALUES (1, 5, 'Ghoulbane +2', 'a frog', 1), (1, 9, 'Ghoulbane', 'a frog', 1), (1, 7, 'Odd Thing', 'Chest', 1);")
@@ -874,6 +711,4 @@ if __name__ == '__main__':
     s = {h.split('  ')[0]: r for h, r in sections(own['ghoulbane'])}
     assert list(s) == ['Looted by you'] and s['Looted by you'][0][1] == 'Guk  ·  2×', s
     assert sections(None) == [] and len(fold([0] * 7, 6)) == 7 == len(fold([0] * 90, 6)) and fold([0] * 9, 6)[6][0] == '3 more'
-    assert by_key()['bone chips'][0]['name'] == 'Bone Chips' and [i['name'] for i in by_key()["bone chips (golin's)"]] == ["Bone Chips (Golin's)"]
-    assert search(pool, 'ghoulbane')[0] is g and len(by_key()['words of collection']) == 3
     print('ok')

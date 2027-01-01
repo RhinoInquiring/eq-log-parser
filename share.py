@@ -15,15 +15,14 @@ import urllib.error
 import urllib.request
 from collections import Counter
 from datetime import date
-from functools import lru_cache
 from tkinter import ttk
 
-import factions
 import itemtab
+import lookup
 import mobdb
 from applog import log
 from link import QUIET, _NoRedirect
-from lookup import SITE, slug
+from lookup import SITE
 from overlay import load_cfg, save_cfg
 
 KEY = re.compile(r'[\w-]{20,100}', re.A)
@@ -35,35 +34,7 @@ MAX_FACTS = 1000         # of one report, as in the site's feed.js
 YEAR = 1767225600        # 2026-01-01: a report's rev is the seconds since then, so a later one always wins, even if this database is lost
 
 
-# ---- what the site has ----
-@lru_cache(500)
-def ask(name, site=SITE):
-    """(address, facts) of an item's page on the site, (None, None) if it has none. OSError or ValueError if the site does not answer: never kept.
-    Only the item's name is sent. Takes a moment: call it from a thread."""
-    opener = urllib.request.build_opener(_NoRedirect)
-    for n in ('', '-2', '-3'):   # items whose names differ only in signs
-        try:
-            with opener.open(urllib.request.Request(f'{site}/api/item/{slug(name)}{n}', headers={'User-Agent': 'eq-log-parser'}), timeout=5) as a:
-                page = json.loads(a.read(1 << 20))
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                return None, None
-            raise
-        if not isinstance(page, dict) or not {'name', 'tiles', 'rows', 'plus', 'drops'} <= page.keys():
-            raise ValueError('not an item page')
-        if page['name'].lower() == name.lower():
-            return f'{site}/item/{slug(name)}{n}', page
-    return None, None
-
-
 # ---- one visit as a report ----
-@lru_cache(1)
-def npcs():
-    """Lower-case names the wiki has for NPCs."""
-    out = {who.lower() for rows in itemtab.by_key().values() for i in rows for _, who, *_ in i['drops']}
-    return out | {who[0].lower() for f in factions.wiki().values() for way in ('raise', 'lower') for who in f.get(way, ())}
-
-
 def private(db):
     """Lower-case names of players: the ones your log named, and your characters."""
     return {r[0].lower() for r in db.execute('SELECT name FROM players')} | {
@@ -71,9 +42,9 @@ def private(db):
 
 
 def is_npc(name, people):
-    """What the wiki does not know can be a pet ("Galen`s warder") or, if it is one word, a player nobody named yet: it stays here."""
+    """What the site does not know can be a pet ("Galen`s warder") or, if it is one word, a player nobody named yet: it stays here."""
     k = name.lower()
-    return k not in people and (k in npcs() or ' ' in k and '`s ' not in k and "'s " not in k and not k.endswith(' pet'))
+    return k not in people and (lookup.plain(name) in lookup.data().npc_names or ' ' in k and '`s ' not in k and "'s " not in k and not k.endswith(' pet'))
 
 
 def about(n):
@@ -192,7 +163,9 @@ class Share:
 
     def waiting(self, key, since=0, site=SITE, lean=False, stop=None):
         """[(report, char, start)] of finished visits that were not sent as they are now, oldest first. Takes the lock for one visit at a
-        time, so the log reader and the window never wait long. Set .secret first, in the window's thread."""
+        time, so the log reader and the window never wait long. Set .secret first, in the window's thread. OSError if the site does not answer: a name
+        is only sent if it is an NPC's."""
+        lookup.load()
         app, out, secret = self.app, [], self.secret
         item_id = app.icons.item_id if app.icons else lambda name: None
         with app.lock:
@@ -383,7 +356,7 @@ class ShareWindow:
 class Preview:
     """Every report that would go out now, word for word."""
     def __init__(self, root, share, key, since, site, lean, only_show):
-        self.only_show = only_show
+        self.only_show, self.failed = only_show, False
         self.top = t = tk.Toplevel(root, bg='#1b1d23')
         t.title('Preview: nothing is sent from here')
         t.geometry('900x560')
@@ -411,7 +384,7 @@ class Preview:
             self.found = [r for r, *_ in share.waiting(key, since, site, lean, self.stop)][::-1]
         except Exception:
             log.exception('Share preview failed')
-            self.found = []
+            self.failed, self.found = True, []
 
     def fill(self):
         if self.found is None:
@@ -419,7 +392,7 @@ class Preview:
             return
         n = len(self.found)
         reports = f'{n} report{"s" * (n != 1)}'
-        self.head.config(text='Nothing to send: no finished visit that the site does not have.' if not n else
+        self.head.config(text='Cannot make a report: EQL Lookup does not answer.' if self.failed else 'Nothing to send: no finished visit that the site does not have.' if not n else
                          (f'What a report looks like, from your past visits ({reports}). These stay here: only visits after you start are sent.' if self.only_show else
                           f'{reports} would be sent, newest first.') + ' This is all that is in one, plus a number for when it is sent.')
         for i, r in enumerate(self.found):
@@ -440,6 +413,7 @@ if __name__ == '__main__':   # self-test
     import types
     from eqlog import Parser
 
+    lookup.sample()
     clock = lambda s: time.strftime('[%a %b %d %H:%M:%S %Y] ', time.localtime(1_790_000_000 + s))
     app = types.SimpleNamespace(db=mobdb.connect(':memory:'), lock=threading.Lock(), parser=Parser('Hero'), now=lambda: 2e9,
                                 icons=types.SimpleNamespace(item_id={'Bronze Sword': 5023, 'Orb': 7, 'Pipe (Fi)': 8}.get))

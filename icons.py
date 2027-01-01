@@ -7,7 +7,7 @@ import time
 
 from PIL import Image, ImageTk
 
-import icon_data
+from lookup import data
 
 # melee verb -> (sheet kind, icon id). 'item' ids index uifiles/default/dragitem*.dds (first id 500),
 # 'spell' ids index Spells*.tga. Picked by eye from the Legends client art.
@@ -33,7 +33,6 @@ class Icons:
         self.size = size
         self.spells = {}            # lowercase spell name -> icon index; filled by load_spells()
         self._sheets, self._imgs, self._by_name = {}, {}, {}
-        self._items = {}            # lowercase item name -> icon number, from the wiki; filled on first use
         self._own, self._own_stamp, self._own_checked = {}, None, 0   # the same from the game's loot filter files
         self._ids = {}              # lowercase item name -> the game's item ids seen for it
         self.game_dir = game_dir
@@ -148,15 +147,11 @@ class Icons:
         return next(iter(ids)) if len(ids) == 1 else None
 
     def item_named(self, name, size=18):
-        """Icon of an item by name (any '+3' or '(Exaltation)' ignored), or ''. The game's own number wins over the
-        wiki's; a spell scroll with neither gets its spell's icon. Main (Tk) thread only."""
+        """Icon of an item by name (any '+3' or '(Exaltation)' ignored), or ''. The game's own number wins over
+        EQL Lookup's; a spell scroll with neither gets its spell's icon. Main (Tk) thread only."""
         self._read_game_files()
-        if not self._items:
-            for ln in icon_data.DATA.strip().splitlines():
-                icon, names = ln.split('\t')
-                self._items.update(dict.fromkeys(names.split('|'), int(icon)))
         key = PLUS.sub('', name).lower()
-        n = self._own.get(key) or self._items.get(key)
+        n = self._own.get(key) or data().icons.get(key)
         if n:
             return self.item_icon(n, size)
         return self.get(name.split(': ', 1)[1]) if name.startswith(('Spell: ', 'Song: ')) else ''
