@@ -291,11 +291,20 @@ def grounds(db):
 
 def read_items(db):
     """{item key: [(+, amplified, time, facts)]} of the windows read by the item reader (itemread.py), lowest + first."""
-    out = {}
+    out, can = {}, upgradeable(db)
     for rank, amp, t, facts in db.execute('SELECT rank, amp, t, facts FROM item_reads ORDER BY rank, amp'):
         facts = json.loads(facts)
+        if facts.get('fixed') and item_key(facts['name']) in can:
+            facts['fixed'] = False
         out.setdefault(item_key(facts['name']), []).append((rank, amp, t, facts))
     return out
+
+
+def upgradeable(db):
+    """Keys of the items you read or looted with a +, or whose window said they can be upgraded. The window of an item you sell
+    sometimes says it cannot be upgraded when it can, so one of these outweighs it."""
+    return {item_key(name) for name, in db.execute('SELECT DISTINCT item FROM loot') if split_plus(name)[1]} | {
+        item_key(name) for name, rank, facts in db.execute('SELECT name, rank, facts FROM item_reads') if rank or json.loads(facts).get('fixed') is False}
 
 
 def read_lore(db):

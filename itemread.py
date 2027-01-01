@@ -511,6 +511,8 @@ def save(db, facts):
         db.execute('INSERT OR REPLACE INTO item_lore VALUES (?,?,?)', (facts['name'], time.time(), facts['lore']))
         db.commit()
         return
+    if facts.get('fixed') and itemtab.item_key(facts['name']) in itemtab.upgradeable(db):   # before this window replaces the one that said so
+        facts['fixed'] = False
     facts = {k: v for k, v in facts.items() if k != 'listed'}
     db.execute('INSERT OR REPLACE INTO item_reads VALUES (?,?,?,?,?)', (facts['name'], facts['rank'], facts['amp'], time.time(), json.dumps(facts)))
     db.commit()
@@ -933,6 +935,20 @@ if __name__ == '__main__':
     save(db, blade)
     save(db, blade)
     assert itemtab.read_items(db)['locustlure'][0][:2] == (3, 1)
+    sold = lambda name: {**blade, 'name': name, 'rank': 0, 'amp': False, 'fixed': True}   # a vendor's window that says it cannot be upgraded
+    said = lambda name: [r[3]['fixed'] for r in itemtab.read_items(db)[itemtab.item_key(name)]]
+    save(db, sale := sold('Locustlure'))
+    assert sale['fixed'] is False and said('Locustlure') == [False, False]   # read at +3 before
+    save(db, sold('Odd Hat'))
+    assert said('Odd Hat') == [True]
+    save(db, {**sold('Odd Hat'), 'rank': 2, 'fixed': False})
+    assert said('Odd Hat') == [False, False]   # the + came later
+    save(db, {**sold('Odd Cap'), 'fixed': False})
+    save(db, sold('Odd Cap'))
+    assert said('Odd Cap') == [False]   # the same +0, which could be upgraded before
+    db.execute("INSERT INTO loot (item) VALUES ('Odd Boot +4')")
+    save(db, sold('Odd Boot'))
+    assert said('Odd Boot') == [False]   # looted with a +
     db.execute('DELETE FROM item_reads')
     names = {n.lower(): n for n in ("Serpent's Tooth", 'Selo`s Drums of the March', 'Ragebringer', 'Locustlure')}
     for n, (name, rank) in enumerate((("Serpent's Tooth", 4), ('Serpents Tooth', 4), ('Selo•s Drums of the March', 5), ('Serpents Tooth', 0), ('Odd New Thing', 1), ('Locustlure', 3))):
