@@ -600,6 +600,8 @@ class Reader:
                     self.app.db.commit()
                 self.app.item_tab.stamp = None   # draws the tab again
                 time.sleep(.2)
+            import spellread
+            spellread.check_again(self.app.db, self.app.lock)
         except Exception:
             log.exception('Asking EQL Lookup about earlier items')
 

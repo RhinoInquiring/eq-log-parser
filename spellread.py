@@ -17,6 +17,8 @@ from overlay import ACCENT, DIM
 log = logging.getLogger('eqparser.spellread')
 # the lines of the window as eqgame.exe writes them; the longer name first, 'Cast' is how 'Cast as Level' begins
 NUMBERS = ('Cast as Level', 'Min Range', 'Recovery', 'Level', 'Mana', 'Endurance', 'Cast', 'Timer', 'Reuse', 'Range', 'Radius')
+# the game's word for a target -> the one on EQL Lookup, where that is another
+TARGETS = {'pet': 'your pet', 'targeted ae': 'area around the target'}
 TEXTS = ('Required reagent(s)', 'Required item(s)', 'Spell Line', 'Skill', 'Resist', 'Target', 'Reflectable')
 ROMAN = ('', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI')
 TITLE = re.compile(r'\W*(spell|discipline)\W+(?!line\b)(?=\w)', re.I)
@@ -96,7 +98,7 @@ def values(text):
 
 def parse(read):
     """One read of the window -> {field: what it says}; 'effects': [(y, text)]. {} if its name was not found."""
-    rows, out, effects, part, before = lines(read), {}, [], 'head', None
+    rows, out, effects, about, part, before = lines(read), {}, [], [], 'head', None
     start = next((i for i, r in enumerate(rows) if TITLE.match(' '.join(w[4] for w in r)) and any(
         re.match('Dura', w[4]) and abs(w[0] - r[0][0]) < 6 for x in rows[i + 1:i + 5] for w in x)), None)   # not the title bar
     if start is None:
@@ -119,7 +121,8 @@ def parse(read):
                 effects.append((y, t))
             before = y
         elif part == 'head' and re.search(r'\bfollowing effects\b|\beffects to\b', t):
-            part, before, out['to'] = 'effects', y, t.rstrip(' .:')
+            part, before, out['to'] = 'effects', y, ' '.join([a for _, a in about] + [t]).rstrip(' .:')   # can take two lines
+            about = []
         elif part == 'head':
             if m := re.match(r'Duration\W*(.+)', t):
                 d = re.match(r'([\dOIl: ]+)(?:\(([\dOIl: ]+)\W*)?$', m[1])
@@ -130,9 +133,17 @@ def parse(read):
                 out |= {f'class {c}': tuple(int(n) for n in at if n) for c, *at in found if c in CLASSES}
             elif label := next((k for k in NUMBERS + TEXTS if re.match(re.escape(k) + r'(?!\w)', t, re.I)), None):
                 rest = re.sub(r'^[^\w(-]+', '', t[len(label):])
-                if (v := values(rest) if label in NUMBERS else rest) is not None:
+                if about and label in TEXTS and not label.startswith('Required') or label in NUMBERS and values(rest) is None and about:
+                    about[-1] = about[-1][0], f'{about[-1][1]} {t}'   # a line of the sentence that begins with such a word
+                elif (v := values(rest) if label in NUMBERS else rest) is not None:
                     out[label] = v
-    out['effects'] = effects
+            elif about and y - before < 18:
+                about[-1] = about[-1][0], f'{about[-1][1]} {t}'
+            elif not about and 'Target' in out and t.count(' ') > 1 and not re.match(r'(This spell|On (You|Other)|Wears)\b', t):
+                about = [(y, t)]   # a pet, a portal: no list of effects but a sentence
+            before = y
+    out['effects'] = effects or about
+    out['about'] = bool(about) and not effects
     return out
 
 
@@ -153,12 +164,12 @@ def understand(reads, known):
     reads = [p for p in map(parse, reads) if p]
     if len(reads) < 2:
         return None
-    if sum('to' in p for p in reads) < 2:
+    if sum(bool(p['effects']) for p in reads) < 2:
         raise Unreadable('Its effects are not in sight: make the spell window taller')
     fields = {}
     for p in reads:
         for k, v in p.items():
-            if k not in ('name', 'effects', 'tier', 'to'):
+            if k not in ('name', 'effects', 'about', 'tier', 'to'):
                 fields.setdefault(k, []).append(v)
     out = {k: vote(v, k.replace('class ', 'the level of ')) for k, v in fields.items() if k not in TEXTS and len(v) * 2 > len(reads)}
     out |= {k: likeliest(v) for k, v in fields.items() if k in TEXTS and len(v) * 2 > len(reads)}
@@ -175,9 +186,10 @@ def understand(reads, known):
     for s in sorted(spots, key=lambda s: s[0][0]):
         if len(s) * 2 > len(reads):
             amounts = vote([tuple(re.findall(r'\d+(?:\.\d+)?', t.replace(',', ''))) for _, t in s], 'an effect')
-            effects.append(re.sub(r'^\W+', '', roman(likeliest([t for _, t in s if tuple(re.findall(r'\d+(?:\.\d+)?', t.replace(',', ''))) == amounts]))))
+            effects.append(re.sub(r'^\W+|(?<=\bof)(?=(the|your) )', lambda m: '' if m[0] else ' ', roman(likeliest([t for _, t in s if tuple(re.findall(r'\d+(?:\.\d+)?', t.replace(',', ''))) == amounts]))))
     if not effects:
         raise Unreadable('Could not read its effects')
+    about = vote([p['about'] for p in reads if p['effects']], 'its effects')
     names, tiers = [p['name'] for p in reads], [p['tier'] for p in reads if 'tier' in p]
     tail = lambda n: ROMAN.index(n.split()[-1]) if n.split()[-1] in ROMAN else 0
     rank = vote([tail(n) for n in names], 'its rank')
@@ -194,7 +206,7 @@ def understand(reads, known):
         rank = 0
     name, _, listed = name_of(bare if rank else names, known)
     return {'name': name, 'rank': rank, 'listed': listed, 'classes': {k[6:]: v for k, v in out.items() if k.startswith('class ')},
-            'lines': {k: v for k, v in out.items() if not k.startswith('class ')}, 'to': likeliest([p['to'] for p in reads if 'to' in p]), 'effects': effects}
+            'lines': {k: v for k, v in out.items() if not k.startswith('class ')}, 'to': 'What it does' if about else likeliest([p['to'] for p in reads if 'to' in p]), 'about': about, 'effects': effects}
 
 
 def read(im, found, box, known):
@@ -243,14 +255,14 @@ def compare(facts, page):
             differs(f'{label} at {ROMAN[rank]}', f'{here[1]:g}', f'{plus[key][rank]:g}')
     for label, key in (('Skill', 'school'), ('Target', 'target')):
         here = facts['lines'].get(label)
-        if here and page.get(key) and here.lower() != page[key].lower():
+        if here and page.get(key) and page[key].lower() not in (here.lower(), TARGETS.get(here.lower())):
             differs(label, here, page[key])
-    if 'Resist' in facts['lines'] and page.get('resist') != facts['lines']['Resist'][0]:
+    if 'Resist' in facts['lines'] and (page.get('resist') or 'Unresistable') != facts['lines']['Resist'][0]:
         differs('Resist', facts['lines']['Resist'][0], page.get('resist') or 'none')
-    bare = lambda t: re.sub(r'\W+', ' ', re.sub(r'\([^()]*\)|[\d,.]+%?', '', t)).strip().lower()
+    bare = lambda t: re.sub(r'\W+', ' ', re.sub(r'\([^()]*\)|[\d,.]+%?|\bregeneration\b', '', t, flags=re.I)).strip().lower()
     number = lambda t: float(m[0].replace(',', '')) if (m := re.search(r'\d[\d,]*(\.\d+)?', t)) else None
     site = {bare(t): (t, (plus.get('effects') or {}).get(t) or []) for t in page.get('effects', ())}
-    for t in facts['effects']:
+    for t in () if facts.get('about') else facts['effects']:   # the site has no such sentences
         if 'trigger' in t.lower():   # the spell it names has the rank in its name
             want = next((more[rank] if len(more) > rank else e for e, more in site.values() if 'trigger' in e.lower()), None)
             if not want or bare(want) != bare(t):
@@ -290,6 +302,22 @@ def save(db, facts):
     db.commit()
 
 
+def check_again(db, lock):
+    """Compares the spells read earlier with EQL Lookup as it is now."""
+    if not db or not lookup.data():
+        return
+    with lock:
+        rows = db.execute('SELECT name, rank, t, facts FROM spell_reads').fetchall()
+    for name, rank, t, old in rows:
+        facts = json.loads(old)
+        ask_site(facts)
+        if facts != json.loads(old):
+            with lock:   # t: not if it was read again meanwhile. A bit later, so that the tab is drawn again
+                db.execute('UPDATE spell_reads SET facts=?, t=? WHERE name=? AND rank=? AND t=?', (json.dumps(facts), t + .001, name, rank, t))
+                db.commit()
+        time.sleep(.1)
+
+
 # ---- the tab ----
 def shown(label, v):
     """(4320, 8094) of Duration -> '1:12:00 (2:14:54)'."""
@@ -326,7 +354,7 @@ class SpellTab:
     def update(self, db):
         """Called every tick."""
         with self.lock:
-            stamp = db.execute('SELECT COUNT(*), MAX(t) FROM spell_reads').fetchone()
+            stamp = db.execute('SELECT COUNT(*), SUM(t) FROM spell_reads').fetchone()
             if stamp == self.stamp:
                 return
             rows = db.execute('SELECT name, rank, t, facts FROM spell_reads ORDER BY name, rank').fetchall()
@@ -400,6 +428,17 @@ if __name__ == '__main__':
     assert fails(spirit, spirit.replace('(326)', '(328)'), spirit.replace('(326)', '(325)')).startswith('Not sure of an effect')
     assert fails(*[spirit.split('21 Grants')[0]] * 3).startswith('Its effects are not in sight')
     assert fails(*['100 Backpack\n120 Description\n10 Size: LARGE'] * 3) is None
+    gate = spirit.split('21 Grants')[0].rstrip() + '''
+21 Opens a mystical portal that transports your group to the
+21 Level Plains. The
+21 target must be near.
+
+21 On You: You fade away.'''
+    f2 = understand([words(gate)] * 3, names)
+    assert f2['effects'] == ['Opens a mystical portal that transports your group to the Level Plains. The target must be near.'] and f2['about'] and f2['lines'] == f['lines'], f2
+    assert 'Somebody' not in json.dumps(f2) and not f['about']
+    storm = understand([words(spirit.replace('21 Grants the', '21 Creates a storm at the targets location causing up to 3 waves or 12\n21 total hits, whichever is less, of the'))] * 3, names)
+    assert storm['to'].startswith('Creates a storm') and storm['effects'] == f['effects'] and not storm['about'], storm
     clarity = spirit.replace('Hamessing of Spirit Ill', 'Clarity II')
     assert fails(*[clarity] * 3).startswith('Clarity II can be a spell or a rank of Clarity')
     tier = lambda n, text=clarity: understand([words(f'{text}\n120 Tier {n} 0/1')] * 3, names)
@@ -429,6 +468,8 @@ if __name__ == '__main__':
             'effects': ['Increases Max Health by 251', 'Increases Strength by 67'], 'plus': {'recovery': [1.5, 1.47, 1.44, 1.41], 'recast': [7.5, 7.35, 7.2, 7.05], 'effects': {
                 'Increases Max Health by 251': ['', '', '', 'Increases Max Health by 326'], 'Increases Strength by 67': ['', '', '', 'Increases Strength by 71']}}}
     assert compare(f, page) == '', compare(f, page)
+    assert compare(f2, page) == '' and compare({**f, 'lines': {**f['lines'], 'Target': 'Pet'}}, {**page, 'target': 'Your pet'}) == ''
+    assert compare({**f, 'lines': {**f['lines'], 'Resist': ('Unresistable', 0)}}, page) == ''
     low = {**f, 'effects': ['Increases Max Health by 151 (196)', 'Increases Strength by 67 (71)']}   # a caster of a lower level
     assert compare(low, page) == '', compare(low, page)
     assert compare(f, {**page, 'mana': 400, 'levels': [[0, 44]]}) == 'SHM level 46 (EQL Lookup 44)  ·  Mana 425 (EQL Lookup 400)', compare(f, {**page, 'mana': 400, 'levels': [[0, 44]]})
@@ -447,4 +488,10 @@ if __name__ == '__main__':
     save(db, f)
     (kept,), = db.execute('SELECT facts FROM spell_reads')
     assert title(json.loads(kept)) == 'Harnessing of Spirit III'
+    import threading
+    lookup._data.__dict__['everything'] = [{'kind': 'spell', 'name': 'Harnessing of Spirit', 'address': '/spell/harnessing-of-spirit'}]
+    lookup.page = lambda kind, at: {**page, 'mana': 400}
+    check_again(db, threading.Lock())
+    (kept,), = db.execute('SELECT facts FROM spell_reads')
+    assert json.loads(kept)['site'] == 'Mana 425 (EQL Lookup 400)'
     print('ok')
