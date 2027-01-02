@@ -226,7 +226,7 @@ Desktop DPS meter and combat dashboard for **EverQuest Legends** logs, with an i
 
 ## Install
 
-1. Download `EQ.Log.Parser.<version>.exe` from the latest release (Windows; nothing else to install)
+1. Download `EQ.Log.Parser.exe` from the latest release (Windows; nothing else to install)
 2. Double-click it
 
 It opens the newest `eqlog_*.txt` in `D:\EverQuest Legends\Logs`. If your game is elsewhere it
@@ -245,9 +245,10 @@ Windows SmartScreen may warn on first run because the exe is unsigned: **More in
 - Settings: `%USERPROFILE%\.eq-log-parser.json`, with a second copy in `.eq-log-parser.json.bak` for when the first breaks (overlay layout, tiles; add
   `"log_level": "DEBUG"` for more detail)
 - Update check: at startup (and every 6 h while open) the app asks GitHub for the newest
-  release and shows a gold banner when there is one, with Download, What's new, Later and
-  Skip this version. Only a plain request to api.github.com is sent. Turn it off with
-  `"update_check": false` in the settings file.
+  release. It downloads a newer one in the background, checks it against the SHA-256 that GitHub gives, and
+  puts it in the place of the exe at the next start; a gold banner says so. The exe keeps its name and folder.
+  The **Updates** menu changes this to asking first, or to not looking at all. Only plain requests to GitHub are sent.
+  A release needs a tag equal to `__version__` and the exe as its asset. From source, the banner only links to the download.
 - App log (**App logs** button): `%LOCALAPPDATA%\EQ Log Parser\logs\app.log` for the exe,
   `logs\app.log` from source. The status bar at the bottom shows an error count when errors occur; click it to open the folder.
 

@@ -33,7 +33,7 @@
 <tr><td><a href="#share">Reports about zones</a></td><td>EQL Lookup</td><td>After you leave a zone. On from the first start.</td><td><b>Share data → Stop sharing</b></td></tr>
 <tr><td><a href="#lookup">Questions about items, quests, factions and spells</a></td><td>EQL Lookup</td><td>At the start, and when you pick or read something</td><td>Not possible: it is where the app gets its data</td></tr>
 <tr><td><a href="#link">Your damage</a></td><td>The players in your room, through a relay</td><td>Only after you join a room</td><td><b>Link players → Stop</b></td></tr>
-<tr><td><a href="#update">Update check</a></td><td>GitHub</td><td>At the start and every 6 hours</td><td>A line in the settings file</td></tr>
+<tr><td><a href="#update">Update check</a></td><td>GitHub</td><td>At the start and every 6 hours</td><td><b>Updates → Do not look for them</b></td></tr>
 </table></div>
 <p>There are no ads, no accounts and no usage statistics. As with every website, each of these sees your internet address and the time.</p>
 
@@ -50,6 +50,7 @@
 <ul>
 <li>NPC levels, whether <code>/con</code> calls them rare, and their health as worked out from your fights.</li>
 <li>Fights with each NPC: how many, how long, how often it swung, its damage and its hardest hit.</li>
+<li>Spells and skills each NPC was seen using.</li>
 <li>Faction changes, from kills and hand-ins.</li>
 <li>What NPCs say, and what set it off: you said something, handed something in, attacked it, or it died. Names of players your log knows are replaced by <code>{name}</code>. If you handed something in, the items are named, if EQL Lookup knows them.</li>
 <li>Where you said a mob spawns, and items you saved with <code>/say ground</code> with their spot.</li>
@@ -81,7 +82,7 @@
 <p>Off until you make or join a room. Then the app sends this every few seconds, encrypted with the room's code: your character's name, its pets' names, the zone, your damage and the mobs you fight. Everybody in the room can read it. The relay passes it on, keeps it in memory for about half a minute and stores nothing.</p>
 
 <h2 id="update">Update check</h2>
-<p>A plain question to GitHub: what is the newest version? To turn it off, close the app, open <code>%USERPROFILE%\.eq-log-parser.json</code> in Notepad and add <code>"update_check": false,</code> right after the first <code>{</code>.</p>
+<p>A plain question to GitHub: what is the newest version? If there is one, the app downloads it from there, unless you chose <b>Updates → Ask me first</b>. <b>Updates → Do not look for them</b> turns the question off.</p>
 
 <h2 id="browser">Links you click</h2>
 <p>Buttons such as <b>Open on…</b> open EQL Lookup, the EQ Legends wiki, Allakhazam or Lucy in your browser, with the name or number of what you clicked. Those sites have their own rules.</p>

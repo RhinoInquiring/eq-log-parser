@@ -42,7 +42,7 @@ import update
 from helpdoc import TABS, open_help
 from overlay import CustomizeWindow, EpicOverlay, Overlay, QuestOverlay, load_cfg, save_cfg, short
 
-__version__ = '0.14.1'
+__version__ = '0.15.0'
 LOG_DIR = r'D:\EverQuest Legends\Logs'
 BREAK_COLS = ('Damage', 'DPS', '%', 'Hits', 'Max', 'Crit %', 'Avg', 'Proc %', 'Healing', 'Taken')
 BREAK_W = (85, 60, 45, 50, 65, 55, 60, 55, 75, 75)
@@ -503,18 +503,25 @@ class App:
         if share.begin(self.share):
             root.after(500, lambda: self.share_data(True))
         ttk.Button(ctl, text='Open log…', command=self.open).pack(side='left', padx=(6, 0))
+        self.updates = tk.StringVar(value=update_mode(load_cfg()))
+        up = ttk.Menubutton(ctl, text='Updates')
+        m = tk.Menu(up, tearoff=0)
+        for value, label in (('auto', 'Install by themselves, at the next start'), ('ask', 'Ask me first'), ('off', 'Do not look for them')):
+            m.add_radiobutton(label=label, value=value, variable=self.updates, command=self.set_updates)
+        up['menu'] = m
+        up.pack(side='left', padx=(6, 0))
         ttk.Button(ctl, text='App logs', command=lambda: os.startfile(applog.LOG_DIR)).pack(side='left', padx=(6, 0))
         ttk.Button(ctl, text='Help', command=self.help).pack(side='left', padx=(6, 0))
         self.sections = sections
-        self.banner = None
+        self.banner, self.updating, self.update_ready, self.restart = None, False, None, False
         # strip across the top while a log is read; load_bar() shows it
         self.loading, self.load_bar_id, self.read_part = ttk.Frame(root, style='Tile.TFrame', padding=(14, 10)), None, None
         self.load_text = ttk.Label(self.loading, background=PANEL, foreground=ACCENT, font=(FONT, 11, 'bold'))
         self.load_text.pack(anchor='w', pady=(0, 6))
         self.load_prog = ttk.Progressbar(self.loading, maximum=1)
         self.load_prog.pack(fill='x')
-        if load_cfg().get('update_check', True):   # set "update_check": false in the settings file to turn off
-            root.after(3000, self.check_update)
+        root.after(1000, self.show_updated)
+        root.after(3000, self.check_update)
         combat = ttk.Frame(sections)
         sections.add(combat, text='Combat')
         self.data_tabs, self.player_tabs = ttk.Notebook(sections), ttk.Notebook(sections)
@@ -1734,47 +1741,128 @@ class App:
     UPDATE_EVERY = 6 * 3600 * 1000   # while the app stays open, check again every 6 h
 
     def check_update(self):
-        def run():
-            got = update.latest()
-            if got and update.newer(got[0], __version__) and got[0] != load_cfg().get('skip_version'):
-                self.root.after(0, lambda: self.show_update(*got))
-        threading.Thread(target=run, daemon=True).start()
+        self.look_for_update()
         self.root.after(self.UPDATE_EVERY, self.check_update)
 
-    def show_update(self, tag, title, page, exe):
-        """Gold banner across the top of the window until downloaded, put off or skipped."""
-        if self.banner:
-            self.banner.destroy()
+    def set_updates(self):
+        cfg, mode = load_cfg(), self.updates.get()
+        cfg['update_check'] = mode != 'off'
+        if mode != 'off':
+            cfg['auto_update'] = mode == 'auto'
+        save_cfg(cfg)
+        self.update_ready = None   # show the banner that goes with the choice
+        self.look_for_update()
+
+    def look_for_update(self):
+        cfg = load_cfg()
+        mode = update_mode(cfg)
+
+        def run():
+            if update.FROZEN:
+                update.tidy(__version__)
+            got = mode != 'off' and update.latest()
+            if got and update.newer(got[0], __version__) and got[0] != cfg.get('skip_version'):
+                # installed once and still the old version: that release is wrong, so do not get it again and again
+                failed = update.parse(got[0]) == update.parse(cfg.get('updated_to', ''))
+                self.root.after(0, lambda: self.found_update(got, mode if update.FROZEN and not failed else 'browser'))
+        threading.Thread(target=run, daemon=True).start()
+
+    def found_update(self, got, mode):
+        if self.updating or got[0] == self.update_ready:
+            return
+        if mode == 'auto':
+            self.get_update(got)
+        else:
+            self.show_update(got, browser=mode == 'browser')
+
+    def show_banner(self, head, text, buttons=()):
+        """Gold banner across the top of the window. buttons: (label, command), the main one last. -> the label of the text."""
+        self.hide_banner()
         gold, ink = ACCENT, '#1b1d23'
         b = self.banner = tk.Frame(self.root, bg=gold, padx=14, pady=8)
         b.pack(side='top', fill='x', before=self.sections)
         tk.Label(b, text='↑', bg=gold, fg=ink, font=(FONT, 18, 'bold')).pack(side='left', padx=(0, 10))
-        text = tk.Frame(b, bg=gold)
-        text.pack(side='left')
-        tk.Label(text, text=f'A new version is available: {tag.lstrip("v")}  (you have {__version__})', bg=gold, fg=ink,
-                 font=(FONT, 11, 'bold')).pack(anchor='w')
-        notes = title.split('—', 1)[-1].strip() if '—' in title else title
-        tk.Label(text, text=f'{notes}  ·  download it, close this app, and open the new exe; you can delete the old one',
-                 bg=gold, fg=ink, font=(FONT, 9)).pack(anchor='w')
-
-        def button(label, cmd, primary=False):
+        words = tk.Frame(b, bg=gold)
+        words.pack(side='left')
+        tk.Label(words, text=head, bg=gold, fg=ink, font=(FONT, 11, 'bold')).pack(anchor='w')
+        sub = tk.Label(words, text=text, bg=gold, fg=ink, font=(FONT, 9))
+        sub.pack(anchor='w')
+        for i, (label, cmd) in enumerate(buttons, 1):
+            primary = i == len(buttons)
             w = tk.Label(b, text=label, bg=ink if primary else gold, fg=gold if primary else ink, cursor='hand2',
                          font=(FONT, 10, 'bold' if primary else 'normal'), padx=14, pady=4,
                          relief='flat', bd=0 if primary else 1, highlightthickness=0 if primary else 1,
                          highlightbackground=ink)
             w.pack(side='right', padx=(8, 0))
-            w.bind('<Button-1>', lambda e: cmd())
+            w.bind('<Button-1>', lambda e, cmd=cmd: cmd())
+        return sub
+
+    def hide_banner(self):
+        if self.banner:
+            self.banner.destroy()
+            self.banner = None
+
+    def show_update(self, got, browser=False):
+        """Asks. browser: the app cannot install this one itself (run from source, or the download failed)."""
+        tag, title, page, exe, _ = got
+
         def skip():
             cfg = load_cfg()
             cfg['skip_version'] = tag
             save_cfg(cfg)
-            b.destroy()
-        button('Skip this version', skip)
-        button('Later', b.destroy)
-        button("What's new", lambda: webbrowser.open(page))
-        button('Download', lambda: webbrowser.open(exe), primary=True)
+            self.hide_banner()
+        notes = title.split('—', 1)[-1].strip() if '—' in title else title
+        how = 'download it, close this app, and open the new exe; you can delete the old one' if browser else 'the app gets it and opens again'
+        self.show_banner(f'A new version is available: {tag.lstrip("v")}  (you have {__version__})', f'{notes}  ·  {how}', [
+            ('Skip this version', skip), ('Later', self.hide_banner), ("What's new", lambda: webbrowser.open(page)),
+            ('Download', lambda: webbrowser.open(exe)) if browser else ('Update and restart', lambda: self.get_update(got, restart=True))])
         log.info('Update available: %s (running %s)', tag, __version__)
         self.root.bell()
+
+    def get_update(self, got, restart=False):
+        """Downloads it in the background; then restarts, or says that the next start installs it."""
+        tag, _, page, url, sha = got
+        self.updating = True
+        sub = self.show_banner(f'Updating to version {tag.lstrip("v")}', 'Downloading…  ·  you can keep using the app')
+        shown = [0]
+
+        def progress(part):
+            if (pct := int(part * 100)) >= shown[0] + 5:
+                shown[0] = pct
+                self.root.after(0, lambda: sub.winfo_exists() and sub.config(text=f'Downloading… {pct}%  ·  you can keep using the app'))
+
+        def done(ok):
+            self.updating = False
+            if not ok:
+                self.show_update(got, browser=True)
+            elif restart:
+                self.restart_app()
+            else:
+                self.update_ready = tag
+                self.show_banner(f'Version {tag.lstrip("v")} is ready', 'It is installed the next time you start the app', [
+                    ('Later', self.hide_banner), ("What's new", lambda: webbrowser.open(page)), ('Restart now', self.restart_app)])
+                self.root.bell()
+
+        def run():
+            ok = update.download(tag, url, sha, progress)
+            self.root.after(0, lambda: done(ok))
+        threading.Thread(target=run, daemon=True).start()
+
+    def restart_app(self):
+        self.restart = True   # the rest is at the end of this file, once the window is gone
+        if self.stop:
+            self.stop.set()
+        self.root.destroy()
+
+    def show_updated(self):
+        """After an update: says so, once."""
+        cfg = load_cfg()
+        if update.parse(cfg.get('updated_to', '')) == update.parse(__version__):
+            del cfg['updated_to']
+            save_cfg(cfg)
+            page = update.RELEASES + f'/tag/v{__version__}'
+            self.show_banner(f'Updated to version {__version__}', 'Your settings and database are as they were', [
+                ('Close', self.hide_banner), ("What's new", lambda: webbrowser.open(page))])
 
     def _fill_zones(self, zones):
         """Zones pin: a row per base zone (all its instances together), instances under it; most time first."""
@@ -1922,15 +2010,34 @@ def default_log():
     return max(logs, key=os.path.getmtime) if logs else None
 
 
+def update_mode(cfg):
+    return 'off' if not cfg.get('update_check', True) else 'auto' if cfg.get('auto_update', True) else 'ask'
+
+
+def install_update():
+    """-> was a downloaded update put in place? Then start it and leave."""
+    cfg = load_cfg()
+    version = update.install(__version__)
+    if version:
+        cfg['updated_to'] = version
+        save_cfg(cfg)
+    return bool(version)
+
+
 if __name__ == '__main__':
     applog.setup(load_cfg().get('log_level', 'INFO'))
     log.info('Starting v%s (Python %s)', __version__, sys.version.split()[0])
+    if update.FROZEN:
+        update.alone()   # from now on other windows of the app know of this one
+        if update_mode(load_cfg()) == 'auto' and install_update():
+            update.start(sys.argv[1:])
+            sys.exit()
     root = tk.Tk()
     applog.hook_tk(root)
     path = sys.argv[1] if len(sys.argv) > 1 else default_log()
     if not path:
         log.warning('No eqlog_*.txt found in %s or the last folder used; asking', LOG_DIR)
-    App(root, path)
+    app = App(root, path)
     root.update()
     if getattr(sys, 'frozen', False):   # the picture shown since the exe was clicked; see build.bat
         try:
@@ -1939,3 +2046,7 @@ if __name__ == '__main__':
         except Exception:   # built without it
             log.debug('No splash picture', exc_info=True)
     root.mainloop()
+    if app.restart:
+        app.lock.acquire(timeout=10)   # kept: nothing may be saved for the next start once the exe is another one (resume._code)
+        install_update()
+        update.start(sys.argv[1:])
