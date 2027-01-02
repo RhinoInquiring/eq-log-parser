@@ -14,7 +14,7 @@ DIR = os.path.join(os.environ.get('LOCALAPPDATA', os.path.expanduser('~')), 'EQ 
 EVERY = 4 << 20   # bytes of new log before it is saved again
 QUIET = 2         # seconds without a line: whatever comes next then has a later time than all that was read
 SAMPLE = 1 << 16
-TABLES = ('kills', 'loot', 'cons', 'stats', 'factions', 'speech', 'resists', 'ground')
+TABLES = ('kills', 'loot', 'cons', 'stats', 'factions', 'speech', 'resists', 'uses', 'ground')
 
 
 def _code():
@@ -99,7 +99,7 @@ if __name__ == '__main__':
         clock = lambda s: time.strftime('[%a %b %d %H:%M:%S %Y] ', time.localtime(1_700_000_000 + s))
         text = ['You have entered Rat Hill.']
         for i in range(6):
-            text += ['a rat scowls at you, ready to attack. (Lvl: 3)', f'You slash a rat for {10 + i} points of damage.', 'a rat bites YOU for 3 points of damage.',
+            text += ['a rat scowls at you, ready to attack. (Lvl: 3)', f'You slash a rat for {10 + i} points of damage.', 'a rat bites YOU for 3 points of damage.', 'a rat kicks YOU for 3 points of damage.', 'a rat begins casting Zap.',
                      'Your faction standing with Rats has been adjusted by -5.', 'You have slain a rat!',
                      "--You have looted a Rat Ear from a rat's corpse.--", "You say, 'Hail, Elder Fay'", "Elder Fay says, 'Well met, Hero.'",
                      "You say, 'ground Rat Ear'", f'Your Location is {i}.00, -2.50, 3.00',

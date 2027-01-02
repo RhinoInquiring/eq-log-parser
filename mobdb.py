@@ -9,7 +9,7 @@ import re
 import sqlite3
 from statistics import median
 
-from eqlog import FIGHT_TIMEOUT, MELEE, RE_FACTION, RE_INSTANCE, RE_LOOT, RE_SLAIN_BY, RE_YOU_SLEW, RE_ZONE
+from eqlog import FIGHT_TIMEOUT, MELEE, RE_CAST, RE_FACTION, RE_INSTANCE, RE_LOOT, RE_SLAIN_BY, RE_YOU_SLEW, RE_ZONE, SHIELD
 
 DB = os.path.join(os.path.expanduser('~'), '.eq-log-parser.db')
 TIERS = ('Normal', 'Awakened', 'Adaptive', 'Fused', 'Refined')
@@ -40,6 +40,10 @@ SPOT = 20           # two /loc closer than this are the same place
 ANSWER = 3          # s within which an NPC answers what you said or gave it
 AGGRO = 10          # s from its threat to the first blow
 HOWS = ('said', 'gave', 'attack', 'fight', 'death', '')   # what set a line off; '' = not known
+SKILLS = {'bash', 'kick', 'cleave', 'frenzy', 'backstab'}   # the blows that are a skill; slash, bite and so on are how it hits anyway
+TWICE = 2           # a spell or skill is kept this often per mob and visit: enough to know it was no accident
+LANDS = 10          # s in which a spell lands after its cast, so both lines are one use
+TICKS = 12          # s without damage over time from a spell before more of it is another use
 RE_RESIST = re.compile(r'^(.+) resisted your (.+)!$')
 RE_LANDED = re.compile(r'^You hit (.+?) for \d+ points? of (\w+) damage by (.+?)\.(?: \(.+\))?$')
 RE_PLUS = re.compile(r' \+(\d+)$')
@@ -56,6 +60,7 @@ CREATE TABLE IF NOT EXISTS stats (visit INTEGER, t REAL, mob TEXT, hp INTEGER, s
 CREATE TABLE IF NOT EXISTS factions (visit INTEGER, t REAL, faction TEXT, src TEXT, trade INTEGER, up INTEGER, n INTEGER);
 CREATE TABLE IF NOT EXISTS speech (visit INTEGER, t REAL, npc TEXT, how TEXT, cue TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS resists (visit INTEGER, t REAL, mob TEXT, spell TEXT, school TEXT, resisted INTEGER);
+CREATE TABLE IF NOT EXISTS uses (visit INTEGER, t REAL, mob TEXT, name TEXT);
 CREATE TABLE IF NOT EXISTS ground (visit INTEGER, t REAL, item TEXT, a REAL, b REAL, z REAL);
 CREATE TABLE IF NOT EXISTS spawns (zone TEXT, mob TEXT COLLATE NOCASE, a REAL, b REAL, z REAL);
 CREATE TABLE IF NOT EXISTS item_reads (name TEXT COLLATE NOCASE, rank INTEGER, amp INTEGER, t REAL, facts TEXT, PRIMARY KEY (name, rank, amp));
@@ -72,6 +77,7 @@ CREATE INDEX IF NOT EXISTS stats_v ON stats (visit);
 CREATE INDEX IF NOT EXISTS factions_v ON factions (visit);
 CREATE INDEX IF NOT EXISTS speech_v ON speech (visit);
 CREATE INDEX IF NOT EXISTS resists_v ON resists (visit);
+CREATE INDEX IF NOT EXISTS uses_v ON uses (visit);
 """
 
 
@@ -169,8 +175,12 @@ class Recorder:
             self._standing(clean(m[1]), 1)
         elif self.parser.hit:
             self._hit(t, *self.parser.hit)
+            if self.parser.hit[3] > 0:   # not a heal: the game credits your lifetap to the mob it hit
+                self._use(t, self.parser.hit[0], self.parser.hit[2], ' taken ' in msg)
             if msg.startswith('You hit ') and (m := RE_LANDED.match(msg)):
                 self._cast(t, m[1], m[3], m[2], 0)
+        elif ' casting ' in msg and (m := RE_CAST.match(msg)):
+            self._use(t, m[1], m[2], cast=True)
         elif ' resisted your ' in msg and (m := RE_RESIST.match(msg)):
             self._cast(t, m[1], m[2], '', 1)
         elif ' slain ' in msg:
@@ -198,6 +208,21 @@ class Recorder:
         """A spell of yours that hit or was resisted. No redraw for these: the kill that follows does it."""
         self.db.execute('INSERT INTO resists VALUES (?,?,?,?,?,?)', (self.visit, t, clean(mob).lower(), spell, school, resisted))
 
+    def _use(self, t, mob, name, ticks=False, cast=False):
+        """A spell or skill of somebody else, from its cast or from what it did. Players nobody named yet get in too; share.py leaves them out."""
+        if name in MELEE:
+            if name not in SKILLS:
+                return
+            name = name.capitalize()
+        if not mob or name == 'heal' or name.startswith(SHIELD) or mob in ('You', self.parser.me) or mob in self.players:
+            return
+        u = self.used.setdefault((clean(mob).lower(), name), [0, 0, 0])   # times, last cast, last sign of it
+        new = cast or (t - u[2] > TICKS if ticks else t > u[2] and t - u[1] > LANDS)
+        u[0] += new
+        if new and u[0] <= TWICE:
+            self.db.execute('INSERT INTO uses VALUES (?,?,?,?)', (self.visit, t, clean(mob).lower(), name))
+        u[1:] = t if cast else u[1], t
+
     def _enter(self, t, zone):
         base, size, tier = version(zone)
         special = size or tier
@@ -222,7 +247,7 @@ class Recorder:
                    'size=excluded.size, tier=excluded.tier, instance=excluded.instance, crawl=0, party=0',
                    (self.char, t, t, zone, base, size, tier, inst))
         self.visit = db.execute('SELECT id FROM visits WHERE char=? AND start=?', (self.char, t)).fetchone()[0]
-        for table in ('kills', 'loot', 'cons', 'stats', 'factions', 'speech', 'resists', 'ground'):
+        for table in ('kills', 'loot', 'cons', 'stats', 'factions', 'speech', 'resists', 'uses', 'ground'):
             db.execute(f'DELETE FROM {table} WHERE visit=?', (self.visit,))
         if special:
             self.runs[zone] = [self.visit, t]
@@ -295,6 +320,7 @@ class Recorder:
         self.talk_changes += table == 'speech'
 
     def _quiet(self):
+        self.used = {}        # (lower-case mob, spell or skill) -> see _use
         self.ground = 0, ''   # (when, item) of a /say ground that waits for its /loc
         self.corpse = 0, ''   # (when, mob) of the last kill, for a /loc after it
         self.said, self.gave, self.fell = (0, ''), (0, '', []), (0, '')   # (when, what you said), (when, to whom, [items]), (when, who died)
@@ -713,6 +739,16 @@ if __name__ == '__main__':
     z = zones(db)
     assert z == {'Drake Hall': {('raid', 'Group', 0): [2, 11]},   # the 13:00 zone-in rejoined the second raid
                  'Crypt': {('crawl', '', 0): [1, 1], ('open', '', 0): [1, 1]}}, z
+    # a cast and its hit are one use, so are the ticks of one spell; plain blows, heals, shields, you and known players are none
+    p = Parser('Hero')
+    rec = Recorder(udb := connect(':memory:'), p, 'Hero_server')
+    for s, x in ((0, "Isolde tells the group, 'hi'"), (1, 'You have entered Fen.'), (2, 'A bog shaman begins casting Frost.'), (4, 'a bog shaman hit you for 9 points of cold damage by Frost.'),
+                 (5, 'You have taken 5 damage from Rot by a bog shaman.'), (11, 'You have taken 5 damage from Rot by a bog shaman.'), (20, 'A bog shaman kicks YOU for 3 points of damage.'), (20, 'A bog shaman kicks Isolde for 3 points of damage.'),
+                 (21, 'A bog shaman slashes YOU for 3 points of damage.'), (22, 'a bog shaman healed you for 5 hit points by Drain.'), (23, 'Isolde begins casting Heal.'), (23, 'You begin casting Zap.'),
+                 (24, "YOU are pierced by a bog shaman's thorns for 2 points of non-melee damage!"), (30, 'A bog shaman kicks YOU for 3 points of damage.'), (31, 'A bog shaman kicks YOU for 3 points of damage.'), (40, 'You have taken 5 damage from Rot by a bog shaman.')):
+        for part in (p, rec):
+            part.feed(f'[Mon Dec 21 10:00:{s:02} 2026] {x}')
+    assert udb.execute('SELECT mob, name, COUNT(*) FROM uses GROUP BY 1, 2').fetchall() == [('a bog shaman', 'Frost', 1), ('a bog shaman', 'Kick', 2), ('a bog shaman', 'Rot', 2)], udb.execute('SELECT * FROM uses').fetchall()
     d = view(db, 'Drake Hall', ('raid', 'Group', 0))
     m = {r['name']: r for r in d['mobs']}
     assert set(m) == {'a hall guard', 'frost drake', 'Early Boss', 'Eldrak', 'Tazrin'}, m   # no player, no pet

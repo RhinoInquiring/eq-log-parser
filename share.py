@@ -1,7 +1,7 @@
 """Shares what your log saw with EQL Lookup (eql-lookup.eqllogparser.workers.dev): one report per finished visit to a zone, sent in the
 background, never in a fight. On from the first start, which a window says, until you stop it. The site adds the reports of all senders up.
 
-In a report: the zone and its version, the day, if you were in a group, and for each NPC how often it died, what it dropped (with the item's number in the game), its level, health and fights,
+In a report: the zone and its version, the day, if you were in a group, and for each NPC how often it died, what it dropped (with the item's number in the game), its level, health and fights, the spells and skills it used,
 faction changes, what it said (with players' names taken out), and where you said it spawns; then chests, and items you saved with /say ground. With "Only kills and loot" just the kills, the loot and its numbers.
 Not in it: your character, other players, pets, chat, what you said to an NPC, your damage. The site can tell when a report was sent."""
 import hashlib
@@ -33,7 +33,7 @@ LOOK = 5                 # seconds between two looks for something to send
 RETRY = 60               # seconds until the next try when the site cannot be reached
 LEAN = {'kill', 'loot', 'chest'}   # all that goes with "Only kills and loot", and the items' ids
 OWN = 'app-'             # a key starting so was made by the app; the intake takes it without knowing it
-TERMS = 2                # what the window says goes out: 2 added what NPCs say, their fights and where they spawn. Who agreed to less is asked again
+TERMS = 3                # what the window says goes out: 2 added what NPCs say, their fights and where they spawn, 3 their spells and skills. Who agreed to less is asked again
 MAX_FACTS = 2500         # of one report; the intake takes 3000 (intake/report.js of the site)
 MAX_TEXT = 500           # of a line an NPC says, as there
 SUMS = ('fights', 'secs', 'swings', 'melee', 'damage')   # of the fights with an NPC that count: how many, how long, its blows, their damage, all its damage
@@ -112,6 +112,7 @@ def facts(db, v, named, edits, people, lean=False, spots=()):
         if ok(npc) and len(text := unnamed(said, me, people)) <= MAX_TEXT:
             gave = cue if how == 'gave' and all(re.sub(r'^\d+ ', '', x).lower() in lookup.data().names for x in cue.split(', ')) else ''   # what you said to it stays here
             n['say', npc.lower(), (how, gave, text), 0] += 1
+    n.update(('use', mob, name, 0) for mob, name in db.execute('SELECT mob, name FROM uses WHERE visit=?', (v.id,)) if ok(mob))
     if lean:
         n = Counter({k: times for k, times in n.items() if k[0] in LEAN})
     rows = [[*k, min(times, 10 ** 7 if k[0] in SUMS else 10000)] for k, times in n.items() if len(k[1]) <= 100 and (k[0] == 'say' or len(k[2]) <= 100)]
@@ -148,6 +149,8 @@ def grouped(rows, item_id=lambda name: None):
             m.setdefault(what, {})[str(value)] = n
         elif what == 'say':
             m.setdefault('says', []).append({'when': thing[0], **({'gave': thing[1]} if thing[1] else {}), 'text': thing[2], 'n': n})
+        elif what == 'use':
+            m.setdefault('uses', {})[thing] = n
         elif what == 'spawn':
             m.setdefault('spawns', []).append(spot(thing))
         else:
@@ -367,7 +370,7 @@ class ShareWindow:
             say('Sharing is on. To turn it off, click Stop sharing below; it then stays off.', pad=(0, 8))
         say('Help fill the database at EQL Lookup with what your log sees. One report goes out for each visit, after you leave the zone and are out of combat.')
         say('Sent: the zone and its version, the day, if you were in a group, kills, and loot (with the game\'s item IDs). '
-            'Unless you tick "Only kills and loot", also: levels, health, fights and faction changes of NPCs, where you said they spawn, items you saved with /say ground, '
+            'Unless you tick "Only kills and loot", also: levels, health, fights, spells, skills and faction changes of NPCs, where you said they spawn, items you saved with /say ground, '
             'and what NPCs say, with players\' names replaced by {name}. A name nobody could recognise can be left in such a line. '
             'Never sent: your name, other players, pets, chat, what you say, your damage. The site can tell when a report was sent. '
             'Click Preview to see every report before it goes.', True, (6, 10))
@@ -505,7 +508,7 @@ if __name__ == '__main__':   # self-test
                 part.feed(clock(s) + x)
         app.db.commit()
     play((0, 'You have entered Crushbone.'), (1, 'an orc pawn - a rare creature - scowls at you, ready to attack. (Lvl: 3)'), (2, 'You slash an orc pawn for 1234 points of damage.'),
-         (3, 'An orc pawn hits YOU for 9 points of damage.'), (4, 'Your faction standing with Crushbone Orcs has been adjusted by -5.'),
+         (3, 'An orc pawn hits YOU for 9 points of damage.'), (3, 'An orc pawn begins casting Fear.'), (3, 'Stranger begins casting Fear.'), (4, 'Your faction standing with Crushbone Orcs has been adjusted by -5.'),
          (4, 'Your faction standing with Emerald Warriors could not possibly get any better.'), (4, 'You have slain an orc pawn!'),
          (5, "--You have looted a Bronze Sword +2 from an orc pawn's corpse.--"), (6, "Friend tells the group, 'hello there'"),
          (7, "You say, 'ground Rat Ears'"), (8, 'Your Location is 1.50, -2.00, 3.00'), (9, "You say, 'ground meet me here Friend'"), (10, 'Your Location is 9.00, 9.00, 9.00'))
@@ -540,7 +543,7 @@ if __name__ == '__main__':   # self-test
     pawn = r['mobs']['an orc pawn']
     assert r['mobs'] == {'emperor crush': {'kill': 1}, 'an orc pawn': {
         'kill': 1, 'level': {'3': 1}, 'rare': 1, 'hp': {'1230': 1}, 'hit': 9, **{k: pawn[k] for k in SUMS}, 'loot': [{'item': 'Bronze Sword', 'id': 5023, 'plus': 2, 'n': 1}],
-        'faction': [{'faction': 'Crushbone Orcs', 'points': -5, 'n': 1}, {'faction': 'Emerald Warriors', 'points': 0.5, 'n': 1}], 'spawns': [[4.5, -6, 7]],
+        'faction': [{'faction': 'Crushbone Orcs', 'points': -5, 'n': 1}, {'faction': 'Emerald Warriors', 'points': 0.5, 'n': 1}], 'uses': {'Fear': 1}, 'spawns': [[4.5, -6, 7]],
         'says': [{'when': 'fight', 'text': 'Time to die, {name}.', 'n': 2}, {'when': 'said', 'text': 'What do you want?', 'n': 1}]}}, r['mobs']
     assert [pawn[k] for k in ('fights', 'swings', 'melee', 'damage')] == [1, 1, 9, 9]
     assert sorted(r['chests'], key=str) == sorted([{'whose': ['crawl'], 'opened': 1, 'loot': [{'item': 'Orb', 'id': 7, 'plus': 0, 'n': 1}, {'item': 'Pipe (Fi)', 'plus': 0, 'n': 1}]},
