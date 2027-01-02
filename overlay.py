@@ -90,22 +90,26 @@ def clip(text, px, char_px=6):
 
 
 def load_cfg():
-    try:
-        with open(CFG, encoding='utf-8-sig') as fh:   # -sig: tolerate a BOM from hand edits
-            return json.load(fh)
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError):
-        log.exception('Settings file %s is unreadable; using defaults', CFG)
-        return {}
+    for path in (CFG, CFG + '.bak'):
+        try:
+            with open(path, encoding='utf-8-sig') as fh:   # -sig: tolerate a BOM from hand edits
+                return json.load(fh)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            log.exception('Settings file %s is unreadable', path)
+    return {}
 
 
 def save_cfg(cfg):
-    try:
-        with open(CFG, 'w', encoding='utf-8') as fh:
-            json.dump(cfg, fh, indent=1)
-    except OSError:
-        log.exception('Cannot save settings to %s', CFG)
+    for path in (CFG + '.bak', CFG):   # one after the other, so a crash while writing leaves the other whole: a lost sharing key or secret would count visits twice
+        try:
+            with open(path, 'w', encoding='utf-8') as fh:
+                json.dump(cfg, fh, indent=1)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError:
+            log.exception('Cannot save settings to %s', path)
 
 
 class Overlay:
@@ -1078,4 +1082,15 @@ if __name__ == '__main__':
     clash = assign_colors({'a': BAR_COLORS[0], 'b': BAR_COLORS[0]}, ['a', 'b'])
     assert clash['a'] == BAR_COLORS[0] != clash['b']
     assert len(assign_colors({}, [str(i) for i in range(20)])) == 20
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:      # settings outlive a broken or a lost file
+        CFG, log.disabled = os.path.join(d, 'cfg.json'), True
+        assert load_cfg() == {}
+        save_cfg({'share': {'key': 'k'}})
+        for path in (CFG, CFG + '.bak'):
+            for broken in ('', '{"share": {"ke', None):
+                os.remove(path) if broken is None else open(path, 'w').write(broken)
+                assert load_cfg() == {'share': {'key': 'k'}}, (path, broken)
+                save_cfg(load_cfg())
+                assert open(CFG).read() == open(CFG + '.bak').read() != ''
     print('ok')

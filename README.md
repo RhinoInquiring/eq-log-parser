@@ -242,7 +242,7 @@ Windows SmartScreen may warn on first run because the exe is unsigned: **More in
 ## Files
 
 - Quests you track: `%USERPROFILE%\.eq-log-parser-quests.json`
-- Settings: `%USERPROFILE%\.eq-log-parser.json` (overlay layout, tiles; add
+- Settings: `%USERPROFILE%\.eq-log-parser.json`, with a second copy in `.eq-log-parser.json.bak` for when the first breaks (overlay layout, tiles; add
   `"log_level": "DEBUG"` for more detail)
 - Update check: at startup (and every 6 h while open) the app asks GitHub for the newest
   release and shows a gold banner when there is one, with Download, What's new, Later and

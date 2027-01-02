@@ -322,6 +322,12 @@ def new_key():
     return OWN + secrets.token_urlsafe(24)
 
 
+def own_key():
+    """The key the app made before, so an emptied box does not make you another sender."""
+    key = settings().get('key', '')
+    return key if key.startswith(OWN) else new_key()
+
+
 def agreed(c):
     return c.get('lean', True) or c.get('terms') == TERMS
 
@@ -336,6 +342,7 @@ def begin(share):
             return False
         save(key=key, on=True, since=since, lean=False, terms=TERMS)
         return True
+    save()   # an older version kept no second copy
     if c['on'] and agreed(c):
         share.start(c.get('key', ''), c.get('since', 0), c.get('site', SITE), c.get('lean', True))
     return bool(c['on'] and not agreed(c))
@@ -396,7 +403,7 @@ class ShareWindow:
             save(on=False)
             self.hint = ''
         else:
-            key, site = self.entry.get().strip() or new_key(), settings().get('site', SITE)
+            key, site = self.entry.get().strip() or own_key(), settings().get('site', SITE)
             since = 0 if self.past.get() else settings().get('since') or time.time()   # turned off and on again: what you did meanwhile goes too
             if self.share.start(key, since, site, self.lean.get()):
                 save(key=key, on=True, since=since, lean=self.lean.get(), terms=TERMS)
@@ -522,7 +529,7 @@ if __name__ == '__main__':   # self-test
     assert time.time() - cfg['share']['since'] < 60 and s.waiting(cfg['share']['key'], cfg['share']['since']) == []   # past visits stay here
     s.halt()
     key = cfg['share']['key']
-    assert not begin(s) and s.on and cfg['share']['key'] == key   # the next start: the same key, and no window
+    assert not begin(s) and s.on and cfg['share']['key'] == key == own_key()   # the next start: the same key, and no window
     s.halt()
     save(lean=False, terms=1)
     assert begin(s) and not s.on         # agreed to less: asked first
